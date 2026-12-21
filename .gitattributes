@@ -1,0 +1,37 @@
+# ==============================================================================
+# NanoKernel Mobile — Git Attributes & Line-Ending Normalization
+# ==============================================================================
+
+# Normalize all text files to LF in repository
+* text=auto eol=lf
+
+# Windows scripts require CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary file types used across NanoKernel Mobile
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.jar binary
+*.aar binary
+*.apk binary
+*.aab binary
+*.nap binary
+*.sig binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+
+# GitHub Linguist Overrides
+graphify-out/** linguist-generated=true
+graphify-out/** linguist-detectable=false
+graphify-out/** linguist-vendored=true
+*.html linguist-detectable=false
+*.html linguist-generated=true
+*.md linguist-documentation=true
+tooling/nanopack/dist/** linguist-generated=true
+tooling/nanopack/dist/** linguist-vendored=true

@@ -9,6 +9,7 @@
 - **Project Identifier:** `NANOKERNEL-MOBILE-V1`
 - **Document Version:** 1.0.0
 - **Classification:** Public Open-Source Architectural Blueprint & System Specification
+- **License:** PolyForm Noncommercial License 1.0.0
 - **Target Audience:** Open-Source Community, Super-App Platform Architects, Core Android Engineers, Micro-Frontend Developers, Mobile Security Practitioners
 - **Scope:** Native Android Container Engine (`:nanokernel:core`), Secure IPC Native Bridge, Sandboxed Web/JS Execution Runtime, Packaging CLI & Developer Harness
 

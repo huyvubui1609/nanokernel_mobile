@@ -5,7 +5,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-blue.svg)](https://kotlinlang.org)
 [![Spec](https://img.shields.io/badge/Spec-W3C%20MiniApp-orange.svg)](https://www.w3.org/TR/mini-app-white-paper/)
 [![Security](https://img.shields.io/badge/Sandbox-Ed25519%20%7C%20Chromium-purple.svg)](https://developer.android.com/privacy-and-security)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange.svg)](LICENSE)
 
 ---
 

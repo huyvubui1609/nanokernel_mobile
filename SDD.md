@@ -1,0 +1,1048 @@
+# Solution Design Document (SDD)
+
+## Project: NanoKernel Mobile
+**High-Performance, Zero-Reflection Sandboxed Mini-App Container Runtime & Secure Native Bridge for Android Super-Apps**
+
+---
+
+### Document Control & Metadata
+- **System Identifier:** `NANOKERNEL-SDD-V1`
+- **Specification Version:** 1.0.0
+- **Status:** DRAFT - PENDING ARCHITECTURAL APPROVAL
+- **Author:** Principal Mobile Platform Architect (Super-App & Container Runtime Systems)
+- **Target Platform:** Android SDK API 26 (Android 8.0 Oreo) through API 35+ (Android 15)
+- **Companion Document:** [Business Requirements Document (BRD.md)](BRD.md)
+- **License:** PolyForm Noncommercial License 1.0.0 (See [LICENSE](LICENSE))
+- **Primary Codebase Modules:**
+  - `:nanokernel-security` (Cryptographic verification, Ed25519 engine, Permission Broker)
+  - `:nanokernel-bridge` (Zero-reflection JSON-RPC 2.0 router, Coroutine dispatchers, Event channels)
+  - `:nanokernel-core` (Package unpacking, Virtual Origin asset loader, Lifecycle FSM, LRU memory pool)
+  - `:app` (Sample Host Super-App showcase & integration tests)
+  - `tooling/nanopack` (Node.js/TypeScript build, bundle, and Ed25519 signature tool)
+
+---
+
+## 1. Architectural Philosophy & System Invariants
+
+NanoKernel Mobile is engineered to eliminate the fundamental trade-offs in modern mobile Super-App architectures: runtime binary bloat, dynamic execution security vulnerabilities, reflection-induced latency spikes, and unconstrained memory consumption.
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                          NANOKERNEL CORE ARCHITECTURAL INVARIANTS                      │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 1. Zero-Reflection Guarantee: 100% compile-time, map-dispatched bridge routing.        │
+│ 2. Same-Origin Policy (SOP) Isolation: Strict virtual origins (https://nanokernel... ) │
+│ 3. Cryptographic Trust Gate: Atomic Ed25519 + SHA-256 verification before extraction.   │
+│ 4. Bounded Heap & LRU Eviction: Hard cap on memory with auto-termination under pressure│
+│ 5. Isolated POSIX Sandbox: Private filesystem extraction with 0700 permission masks.   │
+│ 6. Asynchronous Non-Blocking Execution: UI thread 60 FPS guaranteed via Coroutines.   │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+```mermaid
+flowchart TD
+    subgraph Tooling["Offline Tooling (nanopack CLI)"]
+        WebSource["Web App Source\n(React, Vue, Svelte, HTML5)"]
+        Packager["nanopack bundler"]
+        Signer["Ed25519 Private Key Signer"]
+        NAP["Mini-App Archive (.nap)\n[manifest + assets + signature]"]
+        WebSource --> Packager --> Signer --> NAP
+    end
+
+    subgraph SecurityModule[":nanokernel-security"]
+        TrustStore["Pre-configured Public Keys\n(Ed25519 / Android Keystore)"]
+        Verifier["CryptoVerifier (Ed25519 + SHA-256)"]
+        PermBroker["Dynamic Permission Broker\n(Manifest Gate + User Consent)"]
+    end
+
+    subgraph CoreModule[":nanokernel-core"]
+        SafeUnpacker["Safe Unpacker (Zip Slip & POSIX 0700 Protected)"]
+        AssetLoader["Virtual Origin Asset Loader\n(https://nanokernel.internal/{appId}/)"]
+        FSM["Lifecycle State Machine\n(Launch -> Show -> Hide -> Terminate)"]
+        LRUPool["LRU Container Pool & Memory Watchdog"]
+        WebViewSandbox["Hardened Chromium Sandbox\n(DOM Storage Scoped, File Access Prohibited)"]
+    end
+
+    subgraph BridgeModule[":nanokernel-bridge"]
+        JSI["@JavascriptInterface Bridge Hook"]
+        Router["Zero-Reflection Pre-compiled Action Router"]
+        Dispatcher["Coroutine Dispatchers (Default / IO)"]
+        EventStream["StateFlow Event Stream Broker"]
+    end
+
+    subgraph HostApp[":app (Super-App Host)"]
+        HostUI["Host Navigation & Shell Viewport"]
+        HostServices["Native Hardware (GPS, Camera, Storage, Biometrics)"]
+    end
+
+    NAP --> Verifier
+    TrustStore --> Verifier
+    Verifier -- Validated Digest --> SafeUnpacker
+    SafeUnpacker --> AssetLoader --> WebViewSandbox
+    WebViewSandbox <--> JSI <--> Router
+    Router <--> PermBroker
+    PermBroker <--> HostUI
+    PermBroker -- Approved --> Dispatcher <--> HostServices
+    FSM <--> LRUPool
+    LRUPool -. Evict / Restore .-> WebViewSandbox
+```
+
+---
+
+## 2. Multi-Module Project Structure & Dependency Graph
+
+To prevent circular dependencies and guarantee separation of concerns, the project enforces a strict unidirectional dependency hierarchy:
+
+```mermaid
+graph TD
+    App[":app (Host Super-App)"]
+    Core[":nanokernel-core"]
+    Bridge[":nanokernel-bridge"]
+    Security[":nanokernel-security"]
+
+    App --> Core
+    App --> Bridge
+    App --> Security
+    Core --> Bridge
+    Core --> Security
+    Bridge -.-> Security
+```
+
+### Module Responsibilities & Build Artifacts
+
+| Module | Namespace | Role & Scope | External Dependencies |
+| :--- | :--- | :--- | :--- |
+| `:nanokernel-security` | `io.nanokernel.security` | Cryptographic primitives (Ed25519 verification via BouncyCastle/Tink or native Java Security), Zip Slip mitigation, Android permissions mapping, user consent state store. | `androidx.security:security-crypto`, `kotlinx-coroutines-core` |
+| `:nanokernel-bridge` | `io.nanokernel.bridge` | JSON-RPC 2.0 protocol serialisation, `@JavascriptInterface` protocol endpoint, zero-reflection pre-compiled handler map, async Coroutine dispatchers. | `kotlinx-coroutines-core`, `kotlinx-coroutines-android` |
+| `:nanokernel-core` | `io.nanokernel.core` | WebView hardening, `WebViewAssetLoader` / `shouldInterceptRequest` virtual origin handler, `.nap` package extraction, Mini-App lifecycle FSM, and LRU memory pool. | `:nanokernel-security`, `:nanokernel-bridge`, `androidx.webkit:webkit` |
+| `:app` | `io.nanokernel.sample` | Host super-app shell, bottom-sheet permission UI, sample Mini-App showcase (Coffee Ordering App), end-to-end integration test harness. | `:nanokernel-core`, Jetpack Compose BOM, Material3 |
+| `tooling/nanopack` | Node.js package | Developer CLI for bundling, manifest validation, SHA-256 digest creation, and Ed25519 signature generation. | `@noble/ed25519`, `archiver`, `commander` |
+
+---
+
+## 3. Subsystem 1: Container Architecture, Sandboxing & Package Lifecycle
+
+### 3.1 Secure Virtual Origin & Same-Origin Policy (SOP) Enforcement
+
+#### Why `file:///` and `content://` Schemes are Strictly Prohibited
+1. **SOP Bypass Risk:** WebViews accessing `file:///` treat all local files as either sharing an origin or completely disabled for cross-file XMLHttpRequests/fetch. This allows an XSS attack in one Mini-App to read local database caches or files belonging to another Mini-App.
+2. **Path Traversal & Data Theft:** An injected script running on `file:///android_asset/` or `file:///data/user/0/...` can probe internal storage files.
+3. **Modern Web API Compatibility:** Secure web capabilities (WebCrypto, IndexedDB, ServiceWorkers, Fetch API) require a secure scheme (`https://`).
+
+#### Virtual Origin Addressing Model
+Each Mini-App is mapped to a dedicated isolated path under an internal domain managed entirely in-memory:
+$$\text{Origin URL: } \texttt{https://nanokernel.internal/\{appId\}/}$$
+
+- Host Domain: `nanokernel.internal` (non-routable top-level domain).
+- Root Path: `/{appId}/` representing the specific micro-frontend sandbox.
+- Asset URI Example: `https://nanokernel.internal/coffee-shop/index.html` or `https://nanokernel.internal/coffee-shop/assets/app.js`.
+
+#### Integration with `WebViewAssetLoader` & `shouldInterceptRequest`
+NanoKernel leverages `androidx.webkit.WebViewAssetLoader` combined with a custom `PathHandler`. When network requests originate from the WebView:
+1. Requests matching `https://nanokernel.internal/{appId}/.*` are intercepted by `InternalAppPathHandler`.
+2. The path suffix is resolved relative to the verified private app storage:
+   $$\text{Target File: } \texttt{context.filesDir/nanokernel/apps/\{appId\}/\{version\}/assets/\{path\}}$$
+3. If the file exists within the directory boundaries, an input stream is opened and wrapped in a `WebResourceResponse` with correct MIME-types and strict HTTP security headers:
+   - `Content-Security-Policy`: `default-src 'self' https://nanokernel.internal; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'`
+   - `X-Content-Type-Options`: `nosniff`
+   - `Access-Control-Allow-Origin`: `https://nanokernel.internal`
+4. Any request targeting paths outside `/{appId}/` is rejected with `HTTP 403 Forbidden`.
+5. Any external network request (`http://` or `https://` outside `nanokernel.internal`) must either be blocked or governed by external domain allow-lists declared in `manifest.json`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant WV as Sandboxed WebView
+    participant Client as NanoKernelWebViewClient
+    participant Loader as WebViewAssetLoader
+    participant Handler as InternalAppPathHandler
+    participant Disk as Internal App Storage (POSIX 0700)
+
+    WV->>Client: shouldInterceptRequest(url: "https://nanokernel.internal/coffee/main.js")
+    Client->>Loader: shouldInterceptRequest(Uri)
+    Loader->>Handler: handle(path: "/coffee/main.js")
+    Handler->>Handler: Validate canonical path within sandbox boundary
+    alt Path Traversal Detected (e.g., /../)
+        Handler-->>Client: WebResourceResponse(403, "Forbidden")
+    else Valid Path
+        Handler->>Disk: openInputStream(".../apps/coffee/1.0.0/assets/main.js")
+        Disk-->>Handler: FileInputStream
+        Handler-->>Loader: WebResourceResponse("application/javascript", "utf-8", stream, headers)
+        Loader-->>Client: WebResourceResponse
+        Client-->>WV: Render / Execute asset byte stream
+    end
+```
+
+#### DOM Storage & Cookie Isolation
+- WebSettings configured explicitly:
+  ```kotlin
+  settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      databaseEnabled = true
+      allowFileAccess = false
+      allowContentAccess = false
+      allowFileAccessFromFileURLs = false
+      allowUniversalAccessFromFileURLs = false
+      mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+      cacheMode = WebSettings.LOAD_DEFAULT
+  }
+  ```
+- Android WebView isolates IndexedDB, LocalStorage, and Web SQL per Origin. Because all files for `{appId}` run under `https://nanokernel.internal/{appId}/`, sub-path partitioning or per-app `dataDirectorySuffix` (Android 9+) is enforced when spawning multiple WebViews to prevent cookie or storage bleed between independent Mini-Apps.
+
+---
+
+### 3.2 Package Specification (`.nap`), Cryptographic Verification & Safe Unpacking
+
+#### Structure of a `.nap` (Nano-App Package) Archive
+A `.nap` archive is a standard zip container with a deterministic layout:
+```
+package.nap (Zip Archive)
+├── manifest.json       # App configuration, permissions, entry point, semver
+├── signature.sig       # 64-byte raw Ed25519 signature of manifest.json + digest
+└── assets/             # Micro-frontend web bundle
+    ├── index.html      # Main viewport entry point
+    ├── app.js          # Application script bundle
+    ├── app.css         # Stylesheet bundle
+    └── icon.png        # Mini-App launcher icon
+```
+
+#### Manifest Structure (`manifest.json`)
+```json
+{
+  "appId": "com.nanokernel.coffeeshop",
+  "version": "1.0.4",
+  "versionCode": 104,
+  "name": "Coffee Express",
+  "entry": "index.html",
+  "minKernelVersion": "1.0.0",
+  "permissions": [
+    "scope.location",
+    "scope.storage.secure",
+    "scope.biometrics"
+  ],
+  "network": {
+    "allowedDomains": ["api.coffee-express.com"]
+  },
+  "assetDigest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+```
+
+#### Ed25519 Verification & Tamper-Proof Extraction Sequence
+The cryptographic verification must occur **in-memory** or in a temporary staging cache before any target execution directory is touched:
+
+```mermaid
+flowchart TD
+    Start([Download / Receive .nap Archive]) --> StageTemp[Stage to in-memory byte buffer or temp file]
+    StageTemp --> ReadZip[Open ZipInputStream]
+    ReadZip --> ExtractSig[Read signature.sig & manifest.json]
+    ExtractSig --> HashCalc[Compute SHA-256 over manifest.json bytes]
+    HashCalc --> VerifySig{Verify Ed25519 Signature\nagainst Master Public Key}
+    
+    VerifySig -- INVALID --> AbortTampered[Abort: SecurityException - TamperedPackage]
+    VerifySig -- VALID --> VerifyAssetsDigest[Compute Cumulative SHA-256 of all assets/]
+    
+    VerifyAssetsDigest --> MatchDigest{Matches manifest\nassetDigest?}
+    MatchDigest -- NO --> AbortCorrupt[Abort: SecurityException - AssetMismatch]
+    MatchDigest -- YES --> PrepareTarget[Resolve Destination Directory:\ncontext.filesDir/nanokernel/apps/{appId}/{version}/]
+    
+    PrepareTarget --> ZipSlipCheck{Verify Canonical Path:\npath.startsWith(targetDir)}
+    ZipSlipCheck -- ESCAPES (Zip Slip) --> AbortSecurity[Abort: SecurityException - ZipSlipAttack]
+    ZipSlipCheck -- SAFE --> WriteDisk[Write assets to private storage with POSIX 0700]
+    WriteDisk --> CommitReady[Mark Version Active in Local Package Registry]
+    CommitReady --> Complete([Ready for Execution])
+```
+
+#### Zip Slip Vulnerability Mitigation
+Zip archives can contain malicious paths like `../../../../system/etc/malicious.sh`. Every extraction entry must pass canonical directory validation:
+```kotlin
+val targetDirectory = File(context.filesDir, "nanokernel/apps/$appId/$version")
+val entryFile = File(targetDirectory, zipEntry.name)
+val canonicalDestPath = entryFile.canonicalPath
+if (!canonicalDestPath.startsWith(targetDirectory.canonicalPath + File.separator)) {
+    throw SecurityException("Zip Slip path traversal attempt detected: ${zipEntry.name}")
+}
+```
+
+#### POSIX `0700` File Permissions
+Extracted directories and files are written inside `context.filesDir`, which by default on Android is isolated via Linux kernel UID sandbox. NanoKernel explicitly sets POSIX permissions via `File.setReadable(true, true)` and `File.setExecutable(true, true)` (accessible only by the owner application UID).
+
+---
+
+## 4. Subsystem 2: High-Throughput, Zero-Reflection Native Bridge Engine
+
+### 4.1 JSON-RPC 2.0 Bidirectional Framing
+
+NanoKernel replaces arbitrary JavaScript string evaluation with deterministic JSON-RPC 2.0 framing.
+
+#### Protocol Framing Specifications
+
+**1. Mini-App $\to$ Native Invocation (Request):**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-98213",
+  "action": "Device.getBatteryLevel",
+  "params": {}
+}
+```
+
+**2. Native $\to$ Mini-App Return (Success Response):**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-98213",
+  "result": {
+    "level": 88,
+    "isCharging": true,
+    "thermalState": "NORMAL"
+  },
+  "error": null
+}
+```
+
+**3. Native $\to$ Mini-App Return (Error Response):**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-98213",
+  "result": null,
+  "error": {
+    "code": -32003,
+    "message": "Permission Denied: scope.location not granted by user",
+    "data": { "requiredScope": "scope.location" }
+  }
+}
+```
+
+**4. Native $\to$ Mini-App Asynchronous Event Push:**
+```json
+{
+  "jsonrpc": "2.0",
+  "event": "Network.statusChanged",
+  "data": {
+    "isConnected": true,
+    "type": "WIFI"
+  },
+  "subscriptionId": "sub-1004"
+}
+```
+
+#### Standard Error Codes Table
+
+| Code | Meaning | Context / Rationale |
+| :--- | :--- | :--- |
+| `-32700` | Parse Error | Invalid JSON string received by native bridge. |
+| `-32600` | Invalid Request | JSON payload did not conform to JSON-RPC 2.0 format. |
+| `-32601` | Method Not Found | Action is not registered in the Pre-compiled Action Router. |
+| `-32602` | Invalid Params | Input parameters failed validation or type casting. |
+| `-32603` | Internal Error | Unhandled Kotlin runtime exception occurred. |
+| `-32001` | Unauthorized Action | Manifest did not declare the permission scope for this action. |
+| `-32002` | User Consent Denied | User explicitly rejected the permission prompt. |
+| `-32003` | Target Unavailable | Hardware sensor or requested service is unsupported or disabled. |
+
+---
+
+### 4.2 TypeScript / Web-Side Bridge Specification
+
+The Mini-App runtime expects a global `window.NanoKernel` object injected at `document_start` before any page scripts execute.
+
+```typescript
+/**
+ * Global NanoKernel Client SDK Interface
+ */
+export interface JsonRpcRequest {
+  jsonrpc: '2.0';
+  id: string;
+  action: string;
+  params?: Record<string, any>;
+}
+
+export interface JsonRpcResponse<T = any> {
+  jsonrpc: '2.0';
+  id: string;
+  result?: T;
+  error?: {
+    code: number;
+    message: string;
+    data?: any;
+  };
+}
+
+export interface NanoKernelBridge {
+  /**
+   * Invokes a native action asynchronously and returns a Promise.
+   */
+  invoke<T = any>(action: string, params?: Record<string, any>): Promise<T>;
+
+  /**
+   * Subscribes to a continuous native event stream.
+   * Returns an unsubscribe function.
+   */
+  on<T = any>(event: string, callback: (data: T) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    NanoKernel: NanoKernelBridge;
+    __nanokernel_native_dispatch?: {
+      postMessage(payloadJson: string): void;
+    };
+    __nanokernel_js_callback(responseJson: string): void;
+    __nanokernel_js_event(eventJson: string): void;
+  }
+}
+```
+
+#### Internal Bridge Injection Script (`nanokernel_bridge.js`)
+```javascript
+(function() {
+  if (window.NanoKernel) return;
+
+  const pendingRequests = new Map();
+  const eventListeners = new Map();
+  let requestIdCounter = 0;
+
+  window.NanoKernel = {
+    invoke: function(action, params) {
+      return new Promise((resolve, reject) => {
+        const id = 'req_' + (++requestIdCounter) + '_' + Date.now();
+        pendingRequests.set(id, { resolve, reject });
+
+        const requestPayload = JSON.stringify({
+          jsonrpc: '2.0',
+          id: id,
+          action: action,
+          params: params || {}
+        });
+
+        if (window.__nanokernel_native_dispatch) {
+          window.__nanokernel_native_dispatch.postMessage(requestPayload);
+        } else {
+          pendingRequests.delete(id);
+          reject(new Error("Native bridge endpoint is not available"));
+        }
+      });
+    },
+
+    on: function(event, callback) {
+      if (!eventListeners.has(event)) {
+        eventListeners.set(event, new Set());
+      }
+      eventListeners.get(event).add(callback);
+      return function unsubscribe() {
+        const listeners = eventListeners.get(event);
+        if (listeners) {
+          listeners.delete(callback);
+        }
+      };
+    }
+  };
+
+  // Dispatch response from Native back into JS Promise resolver
+  window.__nanokernel_js_callback = function(responseJson) {
+    try {
+      const response = JSON.parse(responseJson);
+      const handler = pendingRequests.get(response.id);
+      if (handler) {
+        pendingRequests.delete(response.id);
+        if (response.error) {
+          handler.reject(response.error);
+        } else {
+          handler.resolve(response.result);
+        }
+      }
+    } catch (e) {
+      console.error("[NanoKernel Bridge] Callback error:", e);
+    }
+  };
+
+  // Dispatch asynchronous push event from Native into registered listeners
+  window.__nanokernel_js_event = function(eventJson) {
+    try {
+      const eventMsg = JSON.parse(eventJson);
+      const listeners = eventListeners.get(eventMsg.event);
+      if (listeners) {
+        listeners.forEach(cb => cb(eventMsg.data));
+      }
+    } catch (e) {
+      console.error("[NanoKernel Bridge] Event error:", e);
+    }
+  };
+})();
+```
+
+---
+
+### 4.3 Zero-Reflection Action Router Architecture
+
+#### Elimination of Reflection & Next-Gen Bridge Transports
+Standard Android bridges often invoke Kotlin methods dynamically using `Method.invoke()` or Kotlin KCallable reflection. This has fatal flaws:
+- **Invocation Overhead:** Reflection on Android ART requires method verification, unboxing, and boxing, adding 5ms to 25ms of latency.
+- **R8 / ProGuard Breakage:** Obfuscation strips or renames method signatures, leading to runtime `NoSuchMethodException`.
+- **Zero Type Safety:** Parameter parsing failures produce unhandled exceptions during execution.
+
+#### Dual-Transport Strategy (AndroidX WebKit `addWebMessageListener` & `@JavascriptInterface`)
+To adhere to official Google AndroidX WebKit best practices (up to Android 15/16):
+1. **Primary Transport (`WebViewCompat.addWebMessageListener`):**
+   - When `WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)` is true, the engine uses `addWebMessageListener` bound strictly to `setOf("https://nanokernel.internal")`.
+   - **Hardware-Enforced Origin Check:** Chromium verifies at the C++ IPC layer that the calling frame's origin matches `https://nanokernel.internal` before dispatching to Kotlin. This provides zero-trust defense-in-depth against malicious frames or XSS injection.
+2. **Fallback Transport (`@JavascriptInterface`):**
+   - Maintained as fallback on older WebViews, secured by virtual origin SOP isolation and CSP headers.
+
+#### Pre-compiled Map Architecture & Execution Flow
+NanoKernel stores bridge handlers in an immutable, pre-registered map:
+$$\texttt{val registry = ConcurrentHashMap<String, BridgeActionHandler>()}$$
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant JS as WebView JavaScript Thread
+    participant JSI as @JavascriptInterface (JavaBridge Thread)
+    participant Router as Pre-compiled ActionRouter
+    participant Handler as Concrete Action Handler
+    participant Dispatcher as Dispatchers.Default / IO
+    participant UI as Dispatchers.Main (UI Thread)
+
+    JS->>JSI: postMessage(payloadJson)
+    Note over JSI: Zero work on JavaBridge thread.<br/>Fast unmarshalling only.
+    JSI->>Router: route(payloadJson)
+    Router->>Router: Fast O(1) Map Lookup by action key
+    Router->>Dispatcher: launch(Dispatchers.Default)
+    Dispatcher->>Handler: execute(request.params, context)
+    Handler-->>Dispatcher: NanoResult.Success(data)
+    Dispatcher->>UI: evaluateJavascript("__nanokernel_js_callback(...)")
+    UI-->>JS: Promise.resolve(result)
+```
+
+#### Latency Budget Target ($< 5\text{ms}$)
+- **Step 1 (JSI Thread Transfer):** $< 0.4\text{ms}$
+- **Step 2 (JSON Parsing & Map Lookup):** $< 0.6\text{ms}$
+- **Step 3 (Coroutine Offload & Execution):** $< 2.5\text{ms}$ (for local hardware queries)
+- **Step 4 (evaluateJavascript Return):** $< 1.0\text{ms}$
+- **Total Round-Trip Budget:** $\le 4.5\text{ms}$
+
+---
+
+## 5. Subsystem 3: Permission Broker & Lifecycle State Machine
+
+### 5.1 Dynamic Permission Broker
+
+Privileged APIs (Camera, Location, Secure Keystore, Biometrics, Contacts) are isolated behind a 3-stage Policy Gate:
+
+```mermaid
+flowchart TD
+    InvokeReq["Bridge Action: Device.getLocation"] --> CheckManifest{"1. Manifest Declaration Check\nIs 'scope.location' in app.json?"}
+    
+    CheckManifest -- No --> RejectManifest["Reject: Error -32001\n(Scope Not Declared)"]
+    CheckManifest -- Yes --> CheckCache{"2. Permission Store Check\nCached Grant for (appId, scope)?"}
+    
+    CheckCache -- Granted --> CheckOS{"3. Android OS Permission Check\ncheckSelfPermission() == GRANTED?"}
+    CheckCache -- Denied --> RejectDenied["Reject: Error -32002\n(User Denied Scope)"]
+    CheckCache -- Prompt Required --> ShowConsentSheet["Show Native BottomSheet Consent Prompt"]
+    
+    ShowConsentSheet --> UserChoice{User Decision}
+    UserChoice -- Allow --> SaveGrant["Store Grant in Secure Store"] --> CheckOS
+    UserChoice -- Deny --> SaveDeny["Store Deny in Secure Store"] --> RejectDenied
+    
+    CheckOS -- Yes --> ExecuteNative["Execute Location Provider"]
+    CheckOS -- No --> RequestOS["Request System OS Permission Activity"]
+    RequestOS --> OSResult{OS Result}
+    OSResult -- Approved --> ExecuteNative
+    OSResult -- Rejected --> RejectOS["Reject: Error -32003\n(OS Permission Denied)"]
+```
+
+---
+
+### 5.2 Mini-App Lifecycle State Machine
+
+The container coordinates lifecycle transitions synchronized with the host Activity/Fragment and system events.
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNINITIALIZED
+    
+    UNINITIALIZED --> LAUNCHING : launchMiniApp(appId)
+    LAUNCHING --> VISIBLE : onPageFinished & Bridge Injected\n[DOM: onAppLaunch -> onAppShow]
+    
+    VISIBLE --> BACKGROUND : Host Activity onPause / User switches tab\n[DOM: onAppHide]
+    BACKGROUND --> VISIBLE : User returns to Mini-App\n[DOM: onAppShow]
+    
+    BACKGROUND --> TERMINATING : LRU Memory Eviction / Low RAM Event\n[DOM: onAppTerminate]
+    VISIBLE --> TERMINATING : User closes Mini-App\n[DOM: onAppTerminate]
+    
+    TERMINATING --> DESTROYED : WebView Detached & Heap Reclaimed
+    DESTROYED --> [*]
+```
+
+#### Lifecycle Event Dispatch Mapping
+
+| Container Event | Trigger Condition | DOM Event Name | Web Action / State |
+| :--- | :--- | :--- | :--- |
+| `LAUNCH` | First load, package extracted & ready. | `onAppLaunch` | Mount UI tree, restore saved state. |
+| `SHOW` | Mini-App becomes visible in viewport. | `onAppShow` | Resume animations, reconnect WebSockets. |
+| `HIDE` | Host app paused or tab switched. | `onAppHide` | Pause audio/video, pause timers. |
+| `TERMINATE` | User explicitly closes or LRU evicted. | `onAppTerminate` | Commit state to local storage synchronously. |
+
+---
+
+### 5.3 LRU Memory Watchdog & Eviction Policy
+
+To keep memory overhead bounded under the strict **$< 18\text{ MB}$ per Mini-App baseline**, the engine maintains a bounded Least-Recently-Used (`LruContainerPool`):
+
+```kotlin
+class LruContainerPool(
+    private val maxConcurrentInstances: Int = 3
+)
+```
+
+#### Memory Pressure Eviction Workflow
+When the host application receives `ComponentCallbacks2.onTrimMemory(level)`:
+
+```mermaid
+flowchart TD
+    MemorySignal["Android OS: onTrimMemory(level)"] --> CheckLevel{Memory Level}
+    
+    CheckLevel -- TRIM_MEMORY_RUNNING_CRITICAL --> CriticalPath[Evict All Inactive Mini-Apps]
+    CheckLevel -- TRIM_MEMORY_RUNNING_LOW --> LowPath[Evict Oldest Background Mini-App]
+    CheckLevel -- TRIM_MEMORY_UI_HIDDEN --> IdlePath[Release Off-screen Graphic Buffers]
+    
+    CriticalPath --> IterateLRU[Iterate LRU cache sorted by lastAccessedTimestamp ascending]
+    LowPath --> PickOldest[Select Head of LRU List where state == BACKGROUND]
+    
+    PickOldest --> EvictInstance["1. Dispatch 'onAppTerminate'\n2. Flush IndexedDB/LocalStorage\n3. webView.destroy()\n4. Remove from Pool"]
+    IterateLRU --> EvictInstance
+    EvictInstance --> GC["System.gc() Hint"]
+```
+
+---
+
+## 6. Subsystem 4: Data Contracts & Public Interfaces
+
+The following contracts represent the authoritative source code specification for the engine. All implementation code must strictly implement these interfaces.
+
+### 6.1 Core Result Monad & Error Model (`:nanokernel-security` / `:nanokernel-bridge`)
+
+```kotlin
+package io.nanokernel.common
+
+/**
+ * Functional Result monad guaranteeing explicit error handling without uncaught runtime exceptions.
+ */
+sealed class NanoResult<out T, out E : NanoError> {
+    data class Success<out T>(val data: T) : NanoResult<T, Nothing>()
+    data class Failure<out E : NanoError>(val error: E) : NanoResult<Nothing, E>()
+
+    val isSuccess: Boolean get() = this is Success
+    val isFailure: Boolean get() = this is Failure
+
+    inline fun <R> map(transform: (T) -> R): NanoResult<R, E> = when (this) {
+        is Success -> Success(transform(data))
+        is Failure -> this
+    }
+
+    inline fun <R> flatMap(transform: (T) -> NanoResult<R, @UnsafeVariance E>): NanoResult<R, E> = when (this) {
+        is Success -> transform(data)
+        is Failure -> this
+    }
+
+    fun getOrNull(): T? = when (this) {
+        is Success -> data
+        is Failure -> null
+    }
+
+    fun errorOrNull(): E? = when (this) {
+        is Failure -> error
+        is Success -> null
+    }
+}
+
+/**
+ * Root error hierarchy for NanoKernel runtime subsystems.
+ */
+sealed interface NanoError {
+    val code: Int
+    val message: String
+
+    sealed interface Security : NanoError {
+        data class SignatureMismatch(
+            override val message: String = "Ed25519 digital signature verification failed for package manifest"
+        ) : Security { override val code = -1001 }
+
+        data class AssetIntegrityCompromised(
+            override val message: String = "SHA-256 digest mismatch detected in unpacked assets"
+        ) : Security { override val code = -1002 }
+
+        data class ZipSlipAttempt(
+            val entryName: String,
+            override val message: String = "Path traversal detected in zip entry: $entryName"
+        ) : Security { override val code = -1003 }
+
+        data class ScopeNotDeclared(
+            val scope: String,
+            override val message: String = "Permission scope not declared in app.json: $scope"
+        ) : Security { override val code = -32001 }
+
+        data class UserConsentDenied(
+            val scope: String,
+            override val message: String = "User declined permission grant for scope: $scope"
+        ) : Security { override val code = -32002 }
+    }
+
+    sealed interface Bridge : NanoError {
+        data class ActionNotFound(
+            val action: String,
+            override val message: String = "No registered BridgeHandler found for action: $action"
+        ) : Bridge { override val code = -32601 }
+
+        data class InvalidParameters(
+            override val message: String
+        ) : Bridge { override val code = -32602 }
+
+        data class ExecutionFailed(
+            val cause: Throwable,
+            override val message: String = cause.localizedMessage ?: "Bridge execution failed"
+        ) : Bridge { override val code = -32603 }
+    }
+
+    sealed interface Package : NanoError {
+        data class FileNotFound(val path: String) : Package {
+            override val code = -2001
+            override val message = "Requested package or asset file not found: $path"
+        }
+        data class CorruptArchive(val detail: String) : Package {
+            override val code = -2002
+            override val message = "Corrupt .nap zip archive: $detail"
+        }
+    }
+}
+```
+
+---
+
+### 6.2 Cryptography & Package Verification (`:nanokernel-security`)
+
+```kotlin
+package io.nanokernel.security
+
+import io.nanokernel.common.NanoError
+import io.nanokernel.common.NanoResult
+import java.io.File
+import java.io.InputStream
+
+/**
+ * Validates Ed25519 asymmetric cryptographic signatures against trusted public keys.
+ */
+interface CryptoVerifier {
+    /**
+     * Verifies the Ed25519 signature of the given data.
+     * @param publicKeyBytes 32-byte Ed25519 raw public key
+     * @param data Raw payload bytes (e.g. manifest.json)
+     * @param signatureBytes 64-byte Ed25519 signature
+     */
+    fun verifyEd25519(
+        publicKeyBytes: ByteArray,
+        data: ByteArray,
+        signatureBytes: ByteArray
+    ): NanoResult<Unit, NanoError.Security>
+
+    /**
+     * Computes the SHA-256 digest of an input stream.
+     */
+    fun computeSha256(inputStream: InputStream): ByteArray
+}
+
+/**
+ * Manages runtime capability scopes and user consent prompts.
+ */
+interface PermissionBroker {
+    fun isPermissionDeclared(appId: String, scope: String): Boolean
+    suspend fun checkOrRequestPermission(
+        appId: String,
+        scope: String,
+        promptReason: String? = null
+    ): NanoResult<Unit, NanoError.Security>
+    fun revokePermission(appId: String, scope: String)
+    fun clearCache(appId: String)
+}
+```
+
+---
+
+### 6.3 Zero-Reflection Bridge Contracts (`:nanokernel-bridge`)
+
+```kotlin
+package io.nanokernel.bridge
+
+import io.nanokernel.common.NanoError
+import io.nanokernel.common.NanoResult
+import kotlinx.coroutines.flow.SharedFlow
+import org.json.JSONObject
+
+/**
+ * Context provided to bridge action handlers during execution.
+ */
+data class BridgeContext(
+    val appId: String,
+    val containerId: String,
+    val customData: Map<String, Any> = emptyMap()
+)
+
+/**
+ * Functional interface for concrete action handlers.
+ */
+fun interface BridgeActionHandler {
+    suspend fun handle(
+        params: JSONObject,
+        context: BridgeContext
+    ): NanoResult<JSONObject, NanoError.Bridge>
+}
+
+/**
+ * Zero-reflection Action Router coordinating JSON-RPC invocations.
+ */
+interface BridgeRouter {
+    /**
+     * Registers a pre-compiled action handler mapping.
+     */
+    fun registerHandler(action: String, handler: BridgeActionHandler): BridgeRouter
+
+    /**
+     * Routes an incoming JSON-RPC string asynchronously on Coroutine Dispatchers.
+     */
+    suspend fun dispatch(
+        requestJson: String,
+        context: BridgeContext
+    ): String
+
+    /**
+     * Global native event stream emitting to connected Mini-Apps.
+     */
+    val eventFlow: SharedFlow<Pair<String, JSONObject>>
+
+    /**
+     * Emits an asynchronous push event down to the Mini-App JS context.
+     */
+    suspend fun emitEvent(event: String, data: JSONObject, targetAppId: String? = null)
+}
+```
+
+---
+
+### 6.4 Container Engine & Lifecycle Contracts (`:nanokernel-core`)
+
+```kotlin
+package io.nanokernel.core
+
+import android.view.View
+import io.nanokernel.common.NanoError
+import io.nanokernel.common.NanoResult
+import java.io.File
+
+/**
+ * Mini-App runtime states.
+ */
+sealed interface MiniAppState {
+    object Uninitialized : MiniAppState
+    object Launching : MiniAppState
+    object Visible : MiniAppState
+    object Background : MiniAppState
+    object Terminating : MiniAppState
+    object Destroyed : MiniAppState
+}
+
+/**
+ * Manifest representation of an unpacked Mini-App.
+ */
+data class MiniAppManifest(
+    val appId: String,
+    val version: String,
+    val versionCode: Int,
+    val name: String,
+    val entry: String,
+    val permissions: List<String>,
+    val allowedDomains: List<String>,
+    val assetDigest: String
+)
+
+/**
+ * Encapsulates an active or backgrounded Mini-App container instance.
+ */
+interface MiniAppContainer {
+    val appId: String
+    val containerId: String
+    val currentState: MiniAppState
+    val containerView: View
+
+    suspend fun show()
+    suspend fun hide()
+    suspend fun terminate()
+}
+
+/**
+ * Central engine orchestrating package installation, asset loading, and containers.
+ */
+interface MiniAppEngine {
+    /**
+     * Verifies, extracts, and caches a .nap package archive.
+     */
+    suspend fun installPackage(
+        packageFile: File,
+        trustedPublicKey: ByteArray
+    ): NanoResult<MiniAppManifest, NanoError>
+
+    /**
+     * Launches or restores a Mini-App container instance.
+     */
+    suspend fun launchMiniApp(
+        appId: String
+    ): NanoResult<MiniAppContainer, NanoError>
+
+    /**
+     * Closes and evicts a running Mini-App instance.
+     */
+    suspend fun terminateMiniApp(appId: String): NanoResult<Unit, NanoError>
+
+    /**
+     * Handles system memory pressure signals.
+     */
+    fun onTrimMemory(level: Int)
+}
+```
+
+---
+
+## 7. Developer Tooling Specification (`tooling/nanopack`)
+
+The `nanopack` utility is a cross-platform CLI designed to run on development workstations (Node.js 18+).
+
+### 7.1 CLI Commands & Workflow
+
+1. **`nanopack init <app-name>`**
+   - Scaffolds a starter Mini-App project with standard `manifest.json`, Tailwind CSS, and TypeScript runtime hooks.
+2. **`nanopack build`**
+   - Invokes frontend bundler (Vite / Rollup) to output static production assets into `./dist`.
+3. **`nanopack sign --key <ed25519-private-key.pem>`**
+   - Computes SHA-256 digest of all assets in `./dist`.
+   - Injects `assetDigest` into `manifest.json`.
+   - Signs `manifest.json` using Ed25519 to generate `signature.sig`.
+4. **`nanopack pack --output <filename.nap>`**
+   - Compresses `manifest.json`, `signature.sig`, and `assets/` into a release `.nap` bundle.
+
+```
+nanopack build & pack sequence:
+  ./src (React/Vue/JS) ──(vite build)──> ./dist ──(sha256 digest)──> manifest.json
+                                                                           │
+                                                                 (Ed25519 Sign)
+                                                                           │
+                                                                           ▼
+  package.nap <──(zip)── [manifest.json + signature.sig + assets/ (dist)]
+```
+
+---
+
+## 8. Work Breakdown Structure (WBS) & Implementation Roadmap
+
+The development of NanoKernel Mobile is organized into 4 sequential execution phases:
+
+```mermaid
+gantt
+    title NanoKernel Mobile Implementation Roadmap
+    dateFormat  YYYY-MM-DD
+    section Phase 1: Security & Packaging
+    Crypto Engine & Ed25519 Verifier        :p1_1, 2026-12-22, 3d
+    Safe Zip Unpacker & ZipSlip Guard        :p1_2, after p1_1, 2d
+    Virtual Origin AssetLoader               :p1_3, after p1_2, 3d
+    section Phase 2: Native Bridge
+    JSON-RPC 2.0 Framing & TypeScript SDK   :p2_1, after p1_3, 2d
+    Zero-Reflection Pre-compiled Router     :p2_2, after p2_1, 3d
+    Core Handlers (Device, Storage, Nav)    :p2_3, after p2_2, 3d
+    section Phase 3: Runtime & Lifecycle
+    Permission Broker & BottomSheet UI      :p3_1, after p2_3, 3d
+    Lifecycle FSM (Launch/Show/Hide/Term)   :p3_2, after p3_1, 2d
+    LRU Memory Watchdog & onTrimMemory      :p3_3, after p3_2, 2d
+    section Phase 4: App, Tooling & Verification
+    nanopack Node.js Bundler CLI            :p4_1, after p3_3, 3d
+    Sample Mini-App (Coffee Ordering)       :p4_2, after p4_1, 2d
+    Host Super-App & Integration Tests      :p4_3, after p4_2, 3d
+```
+
+### Phase 1: Security Primitives, Cryptographic Verification & Asset Loading Pipeline
+- [ ] **1.1 Gradle Infrastructure & Dependencies Setup:**
+  - [ ] Configure `gradle/libs.versions.toml` with AndroidX WebKit, AndroidX Security Crypto, BouncyCastle/Ed25519 dependencies.
+  - [ ] Scaffold `build.gradle.kts` for `:nanokernel-security`, `:nanokernel-bridge`, `:nanokernel-core`, and `:app`.
+- [ ] **1.2 Cryptographic Verification Engine (`:nanokernel-security`):**
+  - [ ] Implement `CryptoVerifier` supporting Ed25519 signature validation over SHA-256 byte digests.
+  - [ ] Implement unit tests validating authentic vs. tampered package signatures.
+- [ ] **1.3 Safe Archive Unpacker (`:nanokernel-core`):**
+  - [ ] Implement `PackageExtractor` with canonical path Zip Slip protection.
+  - [ ] Enforce POSIX `0700` private storage permissions under `context.filesDir/nanokernel/apps/{appId}/{version}/`.
+- [ ] **1.4 Virtual Origin Asset Loader (`:nanokernel-core`):**
+  - [ ] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to `https://nanokernel.internal/{appId}/`.
+  - [ ] Implement `shouldInterceptRequest` handler ensuring strict Same-Origin Policy (SOP) isolation and CSP headers.
+
+### Phase 2: Zero-Reflection Native Bridge Engine & Coroutine Concurrency
+- [ ] **2.1 JSON-RPC 2.0 Protocol & Serialization (`:nanokernel-bridge`):**
+  - [ ] Define immutable data structures for `JsonRpcRequest`, `JsonRpcResponse`, and `JsonRpcError`.
+  - [ ] Implement high-performance non-allocating JSON parser/serializer using `org.json`.
+- [ ] **2.2 Pre-Compiled Action Router (`:nanokernel-bridge`):**
+  - [ ] Implement `BridgeRouter` backed by `ConcurrentHashMap<String, BridgeActionHandler>`.
+  - [ ] Implement Coroutine Dispatcher offloading (`Dispatchers.Default` / `Dispatchers.IO`) to protect Android UI thread.
+  - [ ] Build response callback dispatcher targeting `evaluateJavascript` on `Dispatchers.Main`.
+- [ ] **2.3 Client-Side Bridge Assets (`tooling/nanopack/runtime`):**
+  - [ ] Write `nanokernel_bridge.js` wrapper providing `window.NanoKernel.invoke()` and `window.NanoKernel.on()`.
+  - [ ] Implement Promise-tracking map and event listener multiplexer.
+- [ ] **2.4 Essential Native Action Handlers:**
+  - [ ] Implement `Device.getInfo` and `Device.getBatteryStatus`.
+  - [ ] Implement `Storage.getItem`, `Storage.setItem`, and `Storage.removeItem` (scoped per `appId`).
+  - [ ] Implement `Navigation.setTitle` and `Navigation.closeApp`.
+
+### Phase 3: Sandboxing, Permission Broker & Lifecycle State Machine
+- [ ] **3.1 Dynamic Permission Broker (`:nanokernel-security`):**
+  - [ ] Implement `manifest.json` parser extracting declared capability scopes.
+  - [ ] Implement `PermissionBroker` checking declared scope, cached consent, and Android system permissions.
+  - [ ] Create composable Jetpack Compose BottomSheet dialog for host user authorization prompts.
+- [ ] **3.2 Lifecycle Finite State Machine (`:nanokernel-core`):**
+  - [ ] Implement `MiniAppState` state transitions (`Uninitialized` $\to$ `Launching` $\to$ `Visible` $\to$ `Background` $\to$ `Terminating` $\to$ `Destroyed`).
+  - [ ] Bind host Activity lifecycle events (`onResume`, `onPause`, `onDestroy`) to bridge events (`onAppShow`, `onAppHide`, `onAppTerminate`).
+- [ ] **3.3 LRU Memory Watchdog & Eviction (`:nanokernel-core`):**
+  - [ ] Implement `LruContainerPool` with configurable instance ceiling (default: 3).
+  - [ ] Register `ComponentCallbacks2.onTrimMemory` listener to evict backgrounded containers under memory pressure.
+
+### Phase 4: Developer Tooling, Host App Showcase & Integration Verification
+- [ ] **4.1 Developer CLI Tooling (`tooling/nanopack`):**
+  - [ ] Implement CLI utility in TypeScript with `@noble/ed25519` and `archiver`.
+  - [ ] Implement `nanopack init`, `nanopack build`, `nanopack sign`, and `nanopack pack`.
+- [ ] **4.2 Demo Mini-App (Coffee Ordering Micro-Frontend):**
+  - [ ] Build offline HTML5/JS/Tailwind sample app showcasing product catalogue, location check, and simulated checkout.
+  - [ ] Bundle and sign demo into `coffee-shop.nap`.
+- [ ] **4.3 Host Super-App Integration (`:app`):**
+  - [ ] Implement Host Shell Activity with Compose TopBar, Mini-App container frame, and launcher grid.
+  - [ ] Verify end-to-end package download, Ed25519 verification, virtual origin loading, and native bridge calls.
+- [ ] **4.4 Performance & Security Test Suite:**
+  - [ ] Unit tests for Ed25519 crypto verification, Zip Slip guard, and JSON-RPC router (100% pass rate).
+  - [ ] Microbenchmarks verifying bridge round-trip latency $< 5\text{ms}$.
+
+---
+
+## 9. Android 15 / 16 Platform Readiness & Modern Standards (2026 Alignment)
+
+NanoKernel Mobile is engineered and verified against the latest Google Android runtime standards:
+
+1. **16 KB Memory Page Size Compatibility (Android 15+ NFR):**
+   - Android 15 introduces mandatory 16 KB memory page alignment for native ELF binaries (`.so`).
+   - NanoKernel uses pure Kotlin/Java architecture with zero custom JNI/C++ libraries, making the engine natively 100% compliant with 16 KB page-size devices with zero risk of SIGSEGV crashes.
+2. **Target SDK 35 Edge-to-Edge & Window Insets Enforcement:**
+   - Android 15 enforces edge-to-edge drawing by default.
+   - The Host Super-App shell and container viewport handle `WindowInsetsCompat` / `Modifier.windowInsetsPadding()` so Mini-App top bars and navigation controls never clip beneath system status bars or gesture navigation handles.
+3. **Predictive Back Navigation (`OnBackInvokedCallback`):**
+   - Integrates with Android 14+ / Android 15 Predictive Back system.
+   - When the user initiates a back gesture:
+     - If `webView.canGoBack()`, the container navigates back within the Mini-App DOM history (`webView.goBack()`).
+     - Otherwise, it invokes the host container's dismiss / hide flow (`onAppHide` $\to$ `onAppTerminate`).
+4. **R8 Full-Mode Obfuscation Resilience:**
+   - Because all bridge actions are routed via pre-compiled `ConcurrentHashMap<String, BridgeActionHandler>` without string-based reflection, ProGuard/R8 Full-Mode aggressive tree shaking and identifier renaming cannot break bridge method dispatching. Zero custom `-keepclassmembers` rules are required.
+
+---
+- **Status:** Complete Technical Specification Documented.
+- **Approval Gate:** Awaiting Human Architect Review before executing Phase 1 Implementation.
