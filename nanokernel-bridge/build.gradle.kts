@@ -32,6 +32,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":nanokernel-security"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.webkit)
     implementation(libs.kotlinx.coroutines.core)
@@ -40,4 +41,6 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
