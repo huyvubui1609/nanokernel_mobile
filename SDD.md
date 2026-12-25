@@ -57,7 +57,7 @@ flowchart TD
 
     subgraph CoreModule[":nanokernel-core"]
         SafeUnpacker["Safe Unpacker (Zip Slip & POSIX 0700 Protected)"]
-        AssetLoader["Virtual Origin Asset Loader\n(https://nanokernel.internal/{appId}/)"]
+        AssetLoader["Virtual Origin Asset Loader\n(https://{label}.nanokernel.internal/)"]
         FSM["Lifecycle State Machine\n(Launch -> Show -> Hide -> Terminate)"]
         LRUPool["LRU Container Pool & Memory Watchdog"]
         WebViewSandbox["Hardened Chromium Sandbox\n(DOM Storage Scoped, File Access Prohibited)"]
@@ -130,24 +130,26 @@ graph TD
 3. **Modern Web API Compatibility:** Secure web capabilities (WebCrypto, IndexedDB, ServiceWorkers, Fetch API) require a secure scheme (`https://`).
 
 #### Virtual Origin Addressing Model
-Each Mini-App is mapped to a dedicated isolated path under an internal domain managed entirely in-memory:
-$$\text{Origin URL: } \texttt{https://nanokernel.internal/\{appId\}/}$$
+Each Mini-App is mapped to its own origin, a dedicated host under an internal domain managed entirely in-memory:
+$$\text{Origin URL: } \texttt{https://\{label\}.nanokernel.internal/}$$
 
-- Host Domain: `nanokernel.internal` (non-routable top-level domain).
-- Root Path: `/{appId}/` representing the specific micro-frontend sandbox.
-- Asset URI Example: `https://nanokernel.internal/coffee-shop/index.html` or `https://nanokernel.internal/coffee-shop/assets/app.js`.
+- Parent domain: `nanokernel.internal` (non-routable; `.internal` is reserved for private use and is not on the Public Suffix List).
+- `label`: the first 32 lowercase hex chars of SHA-256(`appId`), computed only by `MiniAppOrigin.host(appId)` in `:nanokernel-bridge`. Hashing keeps every app a single DNS label: raw appIds may contain dots (which would nest hosts) and uppercase (which hosts fold away).
+- Asset URI example: `https://{label}.nanokernel.internal/index.html` or `https://{label}.nanokernel.internal/assets/app.js`.
+- Path separation under one shared host is **not** used: paths do not isolate origins, so `localStorage`, IndexedDB and cookies would be shared by every Mini-App.
 
 #### Integration with `WebViewAssetLoader` & `shouldInterceptRequest`
 NanoKernel leverages `androidx.webkit.WebViewAssetLoader` combined with a custom `PathHandler`. When network requests originate from the WebView:
-1. Requests matching `https://nanokernel.internal/{appId}/.*` are intercepted by `InternalAppPathHandler`.
+1. Requests matching `https://{label}.nanokernel.internal/.*` are intercepted by `InternalAppPathHandler` (one `WebViewAssetLoader` per app: `createMiniAppAssetLoader(appId, assetsDir)`).
 2. The path suffix is resolved relative to the verified private app storage:
    $$\text{Target File: } \texttt{context.filesDir/nanokernel/apps/\{appId\}/\{version\}/assets/\{path\}}$$
 3. If the file exists within the directory boundaries, an input stream is opened and wrapped in a `WebResourceResponse` with correct MIME-types and strict HTTP security headers:
-   - `Content-Security-Policy`: `default-src 'self' https://nanokernel.internal; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'`
+   - `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'`
    - `X-Content-Type-Options`: `nosniff`
-   - `Access-Control-Allow-Origin`: `https://nanokernel.internal`
-4. Any request targeting paths outside `/{appId}/` is rejected with `HTTP 403 Forbidden`.
-5. Any external network request (`http://` or `https://` outside `nanokernel.internal`) must either be blocked or governed by external domain allow-lists declared in `manifest.json`.
+   - `X-Frame-Options`: `DENY`
+   - No `Access-Control-Allow-Origin`: every request is same-origin, and no other app may read these assets.
+4. Any request that resolves outside the app's asset directory is rejected with `HTTP 403 Forbidden`. Requests for another app's host are not handled by this app's loader at all.
+5. Any external network request (`http://` or `https://` outside the app's own origin) must either be blocked or governed by external domain allow-lists declared in `manifest.json`.
 
 ```mermaid
 sequenceDiagram
@@ -158,9 +160,9 @@ sequenceDiagram
     participant Handler as InternalAppPathHandler
     participant Disk as Internal App Storage (POSIX 0700)
 
-    WV->>Client: shouldInterceptRequest(url: "https://nanokernel.internal/coffee/main.js")
+    WV->>Client: shouldInterceptRequest(url: "https://{label}.nanokernel.internal/main.js")
     Client->>Loader: shouldInterceptRequest(Uri)
-    Loader->>Handler: handle(path: "/coffee/main.js")
+    Loader->>Handler: handle(path: "main.js")
     Handler->>Handler: Validate canonical path within sandbox boundary
     alt Path Traversal Detected (e.g., /../)
         Handler-->>Client: WebResourceResponse(403, "Forbidden")
@@ -188,7 +190,8 @@ sequenceDiagram
       cacheMode = WebSettings.LOAD_DEFAULT
   }
   ```
-- Android WebView isolates IndexedDB, LocalStorage, and Web SQL per Origin. Because all files for `{appId}` run under `https://nanokernel.internal/{appId}/`, sub-path partitioning or per-app `dataDirectorySuffix` (Android 9+) is enforced when spawning multiple WebViews to prevent cookie or storage bleed between independent Mini-Apps.
+- Android WebView isolates IndexedDB, LocalStorage, Cache Storage and host-only cookies per origin. Because each Mini-App runs on its own `https://{label}.nanokernel.internal` origin, no Mini-App can read another's DOM storage or cookies, even inside one shared WebView data directory.
+- Remaining cookie edge: a page could try `document.cookie = "x=1; Domain=nanokernel.internal"` to plant a cookie visible to sibling apps. Chromium only accepts a `Domain` attribute broader than the host when the host has a known registrable domain, and `.internal` is not on the Public Suffix List, so this should be rejected. This is not yet verified on a device; Phase 4 integration tests must cover it.
 
 ---
 
@@ -310,9 +313,8 @@ NanoKernel replaces arbitrary JavaScript string evaluation with deterministic JS
   "id": "req-98213",
   "result": null,
   "error": {
-    "code": -32003,
-    "message": "Permission Denied: scope.location not granted by user",
-    "data": { "requiredScope": "scope.location" }
+    "code": -32002,
+    "message": "User consent denied: scope.location"
   }
 }
 ```
@@ -408,7 +410,7 @@ declare global {
 
 The single source of truth is [`nanokernel-bridge/src/main/assets/nanokernel_bridge.js`](nanokernel-bridge/src/main/assets/nanokernel_bridge.js), with types in `nanokernel_bridge.d.ts` next to it. `nanopack` (Phase 4) references this file instead of keeping a copy. It is not duplicated here. Behaviour:
 
-- Injected with `WebViewCompat.addDocumentStartJavaScript` for `https://nanokernel.internal` when `DOCUMENT_START_SCRIPT` is supported. Otherwise `:nanokernel-core` serves it at `/{appId}/__nanokernel/bridge.js` (`createMiniAppAssetLoader(..., bridgeScript)`) and the page loads it with a normal `<script>` tag, which `script-src 'self'` allows. Double loading is a no-op.
+- Injected with `WebViewCompat.addDocumentStartJavaScript` for the app's own origin only (`MiniAppOrigin.of(appId)`) when `DOCUMENT_START_SCRIPT` is supported. Otherwise `:nanokernel-core` serves it at `/__nanokernel/bridge.js` on the app origin (`createMiniAppAssetLoader(..., bridgeScript)`) and the page loads it with a normal `<script>` tag, which `script-src 'self'` allows. Double loading is a no-op.
 - Request ids come from `crypto.randomUUID()` (counter plus random as a fallback).
 - Each request times out after 30 s, rejecting with `{ code: -32603 }` and removing its pending entry.
 - Primary transport replies arrive through `__nanokernel_native_dispatch.onmessage`; fallback replies arrive through `evaluateJavascript("window.__nanokernel_js_callback(<JSON string literal>)")`. Push events arrive through `window.__nanokernel_js_event`.
@@ -429,11 +431,12 @@ Standard Android bridges often invoke Kotlin methods dynamically using `Method.i
 #### Dual-Transport Strategy (AndroidX WebKit `addWebMessageListener` & `@JavascriptInterface`)
 To adhere to official Google AndroidX WebKit best practices (up to Android 15/16):
 1. **Primary Transport (`WebViewCompat.addWebMessageListener`):**
-   - When `WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)` is true, the engine uses `addWebMessageListener` bound strictly to `setOf("https://nanokernel.internal")`.
-   - **Hardware-Enforced Origin Check:** Chromium verifies at the C++ IPC layer that the calling frame's origin matches `https://nanokernel.internal` before dispatching to Kotlin. This provides zero-trust defense-in-depth against malicious frames or XSS injection.
-   - The listener also drops messages where `isMainFrame == false` or `sourceOrigin` is not exactly `https://nanokernel.internal`, and replies through the `JavaScriptReplyProxy`.
+   - When `WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)` is true, the engine uses `addWebMessageListener` bound strictly to `setOf(MiniAppOrigin.of(context.appId))`, the bound app's own origin.
+   - **Hardware-Enforced Origin Check:** Chromium verifies at the C++ IPC layer that the calling frame's origin matches the bound app's origin before dispatching to Kotlin. This provides zero-trust defense-in-depth against malicious frames or XSS injection.
+   - The listener also drops messages where `isMainFrame == false` or `sourceOrigin` is not exactly that origin, and replies through the `JavaScriptReplyProxy`.
+   - **Identity cannot follow navigation:** if the WebView navigates to another Mini-App's origin, neither the listener object nor the bridge script exists there, and any message is dropped. A page can only ever speak as the app whose origin it runs on.
 2. **Fallback Transport (`@JavascriptInterface`):**
-   - Used only when `WEB_MESSAGE_LISTENER` is unsupported. Replies go through `evaluateJavascript` with the JSON passed as a `JSONObject.quote` string literal (U+2028/U+2029 escaped), and only when the WebView URL is under `https://nanokernel.internal/{appId}/`.
+   - Used only when `WEB_MESSAGE_LISTENER` is unsupported. Replies go through `evaluateJavascript` with the JSON passed as a `JSONObject.quote` string literal (U+2028/U+2029 escaped), and only when the WebView URL is on the bound app's origin.
    - Known limit: `@JavascriptInterface` cannot see the calling frame, so any frame in the WebView can invoke actions.
 3. **Threading:** the listener / JavaBridge thread only hands the raw string to a `CoroutineScope` owned by the binding. Parsing and handlers run on the injected compute dispatcher (handlers switch to IO for disk). Replies post on main. `BridgeBinding.unbind()` cancels the scope.
 
@@ -702,6 +705,7 @@ Shipped implementations:
 | `JsonRpcRequest` / `JsonRpcResponse` / `JsonRpcError` / `JsonRpcCodec` | `io.nanokernel.bridge.protocol` | `org.json` only; payloads over 1 MB are rejected with `-32600` before parsing. Responses always carry `jsonrpc`, `id`, `result`, `error`, exactly one of the last two non-null. |
 | `ActionRouter(dispatchers, permissionGate)` | `io.nanokernel.bridge.router` | `ConcurrentHashMap<String, BridgeActionHandler>`. |
 | `BridgeTransport.bind(webView, router, context, bridgeScript)` → `BridgeBinding` | `io.nanokernel.bridge.transport` | `addWebMessageListener` (main frame + exact origin only), `@JavascriptInterface` fallback, `addDocumentStartJavaScript`. `unbind()` cancels the scope and removes the listener and script. |
+| `MiniAppOrigin.of(appId)` / `host(appId)` | `io.nanokernel.bridge.transport` | Single place that derives an app's origin; used by the bridge (allowed origin) and by `:nanokernel-core` (asset loader domain). |
 | `BridgeScript.load(context)` | `io.nanokernel.bridge.transport` | Reads `nanokernel_bridge.js` from the bridge AAR assets. |
 | `registerCoreHandlers(router, appContext, navigationHost)` | `io.nanokernel.bridge.handler` | Registers `Device.*`, `Storage.*`, `Navigation.*` by string literal. `NavigationHost` is a host-supplied `fun interface`. |
 
@@ -856,7 +860,7 @@ gantt
   - [x] Implement `PackageExtractor` with canonical path Zip Slip protection.
   - [x] Enforce POSIX `0700` private storage permissions under `context.filesDir/nanokernel/apps/{appId}/{version}/`.
 - [x] **1.4 Virtual Origin Asset Loader (`:nanokernel-core`):**
-  - [x] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to `https://nanokernel.internal/{appId}/`.
+  - [x] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to the per-app origin `https://{label}.nanokernel.internal/` (moved off the shared `https://nanokernel.internal/{appId}/` path scheme after v0.2.0).
   - [x] Implement `shouldInterceptRequest` handler ensuring strict Same-Origin Policy (SOP) isolation and CSP headers (`createMiniAppAssetLoader`; WebViewClient wiring lands with `NanoKernelWebView` in Phase 3).
 - [x] **1.5 Verify-Before-Write Installer (`:nanokernel-core`):** `NapPackageInstaller` verifies signature + `assetDigest` in memory, rejects unexpected/duplicate entries and oversized archives, then stages and renames into `{appId}/{version}/`.
 

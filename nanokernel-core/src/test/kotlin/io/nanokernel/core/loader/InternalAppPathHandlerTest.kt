@@ -1,6 +1,7 @@
 package io.nanokernel.core.loader
 
 import android.net.Uri
+import io.nanokernel.bridge.transport.MiniAppOrigin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -48,10 +49,10 @@ class InternalAppPathHandlerTest {
         val headers = response?.responseHeaders
         assertNotNull(headers)
         assertTrue(headers?.containsKey("Content-Security-Policy") == true)
-        assertTrue(headers?.get("Content-Security-Policy")?.contains("default-src 'self' https://nanokernel.internal") == true)
+        assertTrue(headers?.get("Content-Security-Policy")?.contains("default-src 'self';") == true)
         assertEquals("nosniff", headers?.get("X-Content-Type-Options"))
         assertEquals("DENY", headers?.get("X-Frame-Options"))
-        assertEquals("https://nanokernel.internal", headers?.get("Access-Control-Allow-Origin"))
+        assertNull(headers?.get("Access-Control-Allow-Origin"))
     }
 
     @Test
@@ -96,13 +97,16 @@ class InternalAppPathHandlerTest {
     }
 
     @Test
-    fun `asset loader serves only its own app path on the virtual https origin`() {
-        val loader = createMiniAppAssetLoader("demo", appDir)
+    fun `asset loader serves only its own per-app https origin`() {
+        val loader = createMiniAppAssetLoader("com.demo.coffee", appDir)
+        val own = MiniAppOrigin.host("com.demo.coffee")
+        val other = MiniAppOrigin.host("com.demo.other")
 
-        assertEquals(200, loader.shouldInterceptRequest(Uri.parse("https://nanokernel.internal/demo/index.html"))?.statusCode)
-        assertNull(loader.shouldInterceptRequest(Uri.parse("https://nanokernel.internal/other/index.html")))
-        assertNull(loader.shouldInterceptRequest(Uri.parse("http://nanokernel.internal/demo/index.html")))
-        assertNull(loader.shouldInterceptRequest(Uri.parse("https://evil.example/demo/index.html")))
+        assertEquals(200, loader.shouldInterceptRequest(Uri.parse("https://$own/index.html"))?.statusCode)
+        assertNull(loader.shouldInterceptRequest(Uri.parse("https://$other/index.html")))
+        assertNull(loader.shouldInterceptRequest(Uri.parse("https://nanokernel.internal/com.demo.coffee/index.html")))
+        assertNull(loader.shouldInterceptRequest(Uri.parse("http://$own/index.html")))
+        assertNull(loader.shouldInterceptRequest(Uri.parse("https://evil.example/index.html")))
     }
 
     @Test

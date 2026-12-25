@@ -19,11 +19,11 @@ class InternalAppPathHandler(
 ) : WebViewAssetLoader.PathHandler {
 
     companion object {
+        // Same-origin only: each app has its own origin, so no CORS header and no shared-origin allowance.
         val DEFAULT_SECURITY_HEADERS = mapOf(
-            "Content-Security-Policy" to "default-src 'self' https://nanokernel.internal; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none';",
+            "Content-Security-Policy" to "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none';",
             "X-Content-Type-Options" to "nosniff",
-            "X-Frame-Options" to "DENY",
-            "Access-Control-Allow-Origin" to "https://nanokernel.internal"
+            "X-Frame-Options" to "DENY"
         )
 
         private val EXTENSION_MIME_MAP = mapOf(

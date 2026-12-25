@@ -48,8 +48,9 @@ class BridgeTransportTest {
     private val ctx = BridgeContext("app.a", "c1")
     private val router = RecordingRouter()
     private val reply = mockk<JavaScriptReplyProxy>(relaxed = true)
+    private val origin = MiniAppOrigin.of("app.a")
     private val listener = BridgeTransport.messageListener(
-        router, ctx, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined
+        router, ctx, origin, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined
     )
 
     @Before
@@ -65,8 +66,8 @@ class BridgeTransportTest {
         listener.onPostMessage(mockk<WebView>(relaxed = true), WebMessageCompat(data), Uri.parse(origin), isMainFrame, reply)
 
     @Test
-    fun `main frame message from the bridge origin is dispatched and replied`() {
-        post("https://nanokernel.internal", isMainFrame = true, data = "payload")
+    fun `main frame message from the app origin is dispatched and replied`() {
+        post(origin, isMainFrame = true, data = "payload")
 
         assertEquals(listOf("payload" to ctx), router.dispatched)
         verify { reply.postMessage("""{"reply":true}""") }
@@ -74,7 +75,7 @@ class BridgeTransportTest {
 
     @Test
     fun `message from a sub frame is dropped`() {
-        post("https://nanokernel.internal", isMainFrame = false)
+        post(origin, isMainFrame = false)
 
         assertTrue(router.dispatched.isEmpty())
         verify(exactly = 0) { reply.postMessage(any<String>()) }
@@ -84,9 +85,10 @@ class BridgeTransportTest {
     fun `message from another origin is dropped`() {
         listOf(
             "https://evil.example",
-            "http://nanokernel.internal",
-            "https://nanokernel.internal:8443",
-            "https://app.nanokernel.internal"
+            "https://nanokernel.internal",
+            MiniAppOrigin.of("app.b"),
+            origin.replace("https://", "http://"),
+            "$origin:8443"
         ).forEach { post(it, isMainFrame = true) }
 
         assertTrue(router.dispatched.isEmpty())
@@ -94,10 +96,23 @@ class BridgeTransportTest {
 
     @Test
     fun `replies only evaluate on the bound app page`() {
-        assertTrue(BridgeTransport.isTrustedPage("https://nanokernel.internal/app.a/index.html", "app.a"))
-        assertFalse(BridgeTransport.isTrustedPage("https://nanokernel.internal/app.ab/index.html", "app.a"))
-        assertFalse(BridgeTransport.isTrustedPage("https://evil.example/app.a/", "app.a"))
-        assertFalse(BridgeTransport.isTrustedPage(null, "app.a"))
+        assertTrue(BridgeTransport.isTrustedPage("$origin/index.html", origin))
+        assertFalse(BridgeTransport.isTrustedPage("${MiniAppOrigin.of("app.b")}/index.html", origin))
+        assertFalse(BridgeTransport.isTrustedPage("$origin.evil.example/", origin))
+        assertFalse(BridgeTransport.isTrustedPage(null, origin))
+    }
+
+    @Test
+    fun `every app gets a distinct stable single-label origin`() {
+        val host = MiniAppOrigin.host("com.demo.coffee")
+
+        assertTrue(host, Regex("^[0-9a-f]{32}\\.nanokernel\\.internal$").matches(host))
+        assertEquals(host, MiniAppOrigin.host("com.demo.coffee"))
+        assertEquals("https://$host", MiniAppOrigin.of("com.demo.coffee"))
+        assertEquals(
+            3,
+            setOf(MiniAppOrigin.host("App"), MiniAppOrigin.host("app"), MiniAppOrigin.host("x.app")).size
+        )
     }
 
     @Test

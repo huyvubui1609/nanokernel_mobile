@@ -16,9 +16,11 @@
    - All method routing must utilize compile-time pre-registered hash maps (`ConcurrentHashMap<String, BridgeActionHandler>`) to guarantee sub-5ms round-trip latency and total immunity against Proguard/R8 obfuscation breakages.
 2. **Same-Origin Policy (SOP) Virtual Origin Isolation (FR-SEC-01):**
    - **Never** load Mini-Apps via `file:///` or `content://` schemes.
-   - All assets must be intercepted and served strictly via `WebViewAssetLoader` over an isolated internal origin:
-     $$\text{Origin: } \texttt{https://nanokernel.internal/\{appId\}/}$$
-   - DOM Storage (LocalStorage, IndexedDB) and Cookies must be strictly scoped to `{appId}`.
+   - All assets must be intercepted and served strictly via `WebViewAssetLoader` over an isolated per-app internal origin:
+     $$\text{Origin: } \texttt{https://\{label\}.nanokernel.internal/}, \quad \text{label} = \text{first 32 hex of SHA-256(appId)}$$
+   - Compute origins only through `MiniAppOrigin.of(appId)` / `MiniAppOrigin.host(appId)` (`:nanokernel-bridge`). **Never** serve two Mini-Apps from the same origin or by path under a shared host.
+   - DOM Storage (LocalStorage, IndexedDB) and Cookies must be strictly scoped to `{appId}`; the per-app origin is what enforces this.
+   - The native bridge is bound to the app's origin: identity comes from the native `BridgeContext`, never from JS, and is never available on another app's origin.
 3. **Cryptographic Trust Gate & Atomic Verification (FR-PKG-01 & FR-PKG-02):**
    - **Never** write package bytes to execution directories before verifying digital signatures.
    - Packages (`.nap`) must be validated in-memory via Ed25519 signature checking over the SHA-256 manifest digest.
@@ -102,11 +104,12 @@ nanokernel_mobile/
 │       ├── pool/                 # LruContainerPool & onTrimMemory Watchdog
 │       └── view/                 # NanoKernelWebView & WebSettings Hardener
 ├── nanokernel-bridge/            # Zero-Reflection Native Bridge Engine
-│   └── src/main/kotlin/io/nanokernel/bridge/
-│       ├── protocol/             # JSON-RPC 2.0 Request, Response & Error Data Models
-│       ├── router/               # Pre-compiled ConcurrentHashMap ActionRouter
-│       ├── handler/              # Core Handlers (Device, Storage, Navigation)
-│       └── event/                # Bidirectional SharedFlow Event Broker
+│   ├── src/main/kotlin/io/nanokernel/bridge/
+│   │   ├── protocol/             # JSON-RPC 2.0 Request, Response & BridgeError Models
+│   │   ├── router/               # Pre-compiled ConcurrentHashMap ActionRouter + SharedFlow events
+│   │   ├── transport/            # WebMessageListener / JavascriptInterface transport, MiniAppOrigin
+│   │   └── handler/              # Core Handlers (Device, Storage, Navigation)
+│   └── src/main/assets/          # nanokernel_bridge.js client runtime + .d.ts (single source of truth)
 ├── nanokernel-security/          # Cryptographic Primitives & Permission Broker
 │   └── src/main/kotlin/io/nanokernel/security/
 │       ├── crypto/               # Ed25519 Signature Verifier & SHA-256 Digest Calculator
@@ -114,7 +117,6 @@ nanokernel_mobile/
 ├── tooling/
 │   └── nanopack/                 # Mini-App Bundler & Ed25519 Signer CLI (Node.js / TypeScript)
 │       ├── src/                  # CLI Commands (init, build, sign, pack)
-│       ├── runtime/              # Injected nanokernel_bridge.js Client Runtime
 │       └── package.json          # Node Tooling Manifest (@noble/ed25519, archiver, commander)
 ├── gradle/
 │   └── libs.versions.toml        # Gradle Centralized Version Catalog

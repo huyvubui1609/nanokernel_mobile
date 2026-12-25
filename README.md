@@ -12,7 +12,7 @@
 ## 📖 Overview
 **NanoKernel Mobile** is an ultra-lightweight (< 850 KB), zero-reflection Mini-App Container Engine and Secure Native Bridge for Android. It transforms any standard mobile application into an extensible Super-App, enabling decoupled micro-frontends (React, Vue, Svelte, HTML5) to run dynamically with native-level performance and hardware protection:
 
-1. **Package Lifecycle & Offline Execution (`:nanokernel-core`):** Ed25519 cryptographic package validation for `.nap` (Nano-App Package) archives, zero-network virtual origin asset loading (`https://nanokernel.internal/{appId}/`), and LRU background memory eviction.
+1. **Package Lifecycle & Offline Execution (`:nanokernel-core`):** Ed25519 cryptographic package validation for `.nap` (Nano-App Package) archives, zero-network virtual origin asset loading (one origin per Mini-App, `https://{label}.nanokernel.internal/`), and LRU background memory eviction.
 2. **High-Throughput Native Bridge (`:nanokernel-bridge`):** Zero-reflection JSON-RPC 2.0 message broker between Web/JS and Kotlin Coroutines, providing sub-5ms round-trip latency.
 3. **Sandboxed Permission Broker (`:nanokernel-security`):** Granular runtime capability gating for Camera, Location, Storage, and Biometric authentication based on declared `app.json` manifests.
 4. **Developer Tooling (`tooling/nanopack/`):** Node.js CLI to validate, bundle, and sign Mini-App web assets into production-ready `.nap` bundles.

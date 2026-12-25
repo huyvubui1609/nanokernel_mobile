@@ -1,7 +1,6 @@
 package io.nanokernel.bridge.transport
 
 import android.content.Context
-import android.net.Uri
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.annotation.MainThread
@@ -19,16 +18,32 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.security.MessageDigest
 
-const val BRIDGE_ORIGIN = "https://nanokernel.internal"
 const val NATIVE_DISPATCH_OBJECT = "__nanokernel_native_dispatch"
 internal const val JS_CALLBACK_FN = "__nanokernel_js_callback"
 internal const val JS_EVENT_FN = "__nanokernel_js_event"
 
+/**
+ * Each Mini-App gets its own origin `https://{label}.nanokernel.internal`, so the browser isolates
+ * localStorage, IndexedDB and host-only cookies per app. `label` is the first 32 hex chars of SHA-256(appId):
+ * appIds may contain dots and uppercase, which would otherwise nest hosts or collide after case folding.
+ */
+object MiniAppOrigin {
+    const val PARENT_DOMAIN = "nanokernel.internal"
+
+    fun host(appId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(appId.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32) + "." + PARENT_DOMAIN
+    }
+
+    fun of(appId: String): String = "https://" + host(appId)
+}
+
 object BridgeScript {
     const val ASSET_NAME = "nanokernel_bridge.js"
 
-    /** Path under `/{appId}/` where `:nanokernel-core` serves the script for WebViews without DOCUMENT_START_SCRIPT. */
+    /** Path under the app origin where `:nanokernel-core` serves the script for WebViews without DOCUMENT_START_SCRIPT. */
     const val FALLBACK_PATH = "__nanokernel/bridge.js"
 
     /** Blocking asset read. Call off the main thread and reuse the result. */
@@ -51,6 +66,8 @@ object BridgeTransport {
 
     /**
      * Binds [webView] to [router] as the Mini-App [context]. Call before the first `loadUrl`.
+     * The bridge only exists on [MiniAppOrigin.of] `(context.appId)`: if the WebView navigates to another app's origin,
+     * no script or listener is injected there and its messages are dropped, so identity cannot carry over.
      * The listener thread only hands the raw string to the binding scope; parsing and handlers run
      * on [BridgeDispatchers.compute] (via the router) and replies post on [BridgeDispatchers.main].
      */
@@ -63,15 +80,16 @@ object BridgeTransport {
         dispatchers: BridgeDispatchers = BridgeDispatchers.Default
     ): BridgeBinding {
         val scope = CoroutineScope(SupervisorJob() + dispatchers.compute)
-        val origins = setOf(BRIDGE_ORIGIN)
+        val origin = MiniAppOrigin.of(context.appId)
+        val origins = setOf(origin)
 
         fun evaluate(function: String, json: String) {
-            if (isTrustedPage(webView.url, context.appId)) webView.evaluateJavascript(jsCall(function, json), null)
+            if (isTrustedPage(webView.url, origin)) webView.evaluateJavascript(jsCall(function, json), null)
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(
-                webView, NATIVE_DISPATCH_OBJECT, origins, messageListener(router, context, scope, dispatchers.main)
+                webView, NATIVE_DISPATCH_OBJECT, origins, messageListener(router, context, origin, scope, dispatchers.main)
             )
         } else {
             // shortcut: @JavascriptInterface cannot see the calling frame or origin, so any frame in this WebView
@@ -122,11 +140,12 @@ object BridgeTransport {
     internal fun messageListener(
         router: BridgeRouter,
         context: BridgeContext,
+        origin: String,
         scope: CoroutineScope,
         main: CoroutineDispatcher
     ) = WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, replyProxy ->
         val raw = message.data
-        if (!isMainFrame || !isTrustedOrigin(sourceOrigin) || raw == null) return@WebMessageListener
+        if (!isMainFrame || sourceOrigin.toString() != origin || raw == null) return@WebMessageListener
         scope.launch {
             val response = router.dispatch(raw, context)
             withContext(main) {
@@ -135,10 +154,7 @@ object BridgeTransport {
         }
     }
 
-    internal fun isTrustedOrigin(origin: Uri): Boolean = origin.toString() == BRIDGE_ORIGIN
-
-    internal fun isTrustedPage(url: String?, appId: String): Boolean =
-        url != null && url.startsWith("$BRIDGE_ORIGIN/$appId/")
+    internal fun isTrustedPage(url: String?, origin: String): Boolean = url != null && url.startsWith("$origin/")
 
     /** Builds `window.fn("<json>")`; the payload is always a quoted JS string, never raw script. */
     internal fun jsCall(function: String, json: String): String {
