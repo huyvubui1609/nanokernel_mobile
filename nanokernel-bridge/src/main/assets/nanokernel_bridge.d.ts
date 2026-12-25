@@ -21,12 +21,28 @@ export interface JsonRpcResponse<T = unknown> {
   error: JsonRpcError | null;
 }
 
+/** Built-in targeted events delivered to a single Mini-App via `NanoKernel.on(...)`. */
+export type NanoKernelEventName =
+  | 'onAppLaunch'
+  | 'onAppShow'
+  | 'onAppHide'
+  | 'onAppTerminate'
+  | 'onPermissionsReset';
+
 export interface NanoKernelBridge {
-  /** Invokes a native action. Rejects with a JsonRpcError (timeout after 30 s uses code -32603). */
+  /**
+   * Invokes a native action. Rejects with a JsonRpcError (timeout after 30 s uses code -32603).
+   * Scoped actions (camera, location, biometrics, secure storage) work only while the app is in the foreground:
+   * on screen, including while the entry page is still loading (before `onAppLaunch`). They reject with -32003
+   * once the app is hidden (`onAppHide`) or closing, and when the host left before the entry page finished.
+   */
   invoke<T = unknown>(action: string, params?: Record<string, unknown>): Promise<T>;
 
-  /** Subscribes to a native event stream. Returns an unsubscribe function. */
-  on<T = unknown>(event: string, callback: (data: T) => void): () => void;
+  /**
+   * Subscribes to a native event stream (see {@link NanoKernelEventName}). Returns an unsubscribe function.
+   * `onPermissionsReset` fires with `{}` when the host clears this app's cached permission decisions.
+   */
+  on<T = unknown>(event: NanoKernelEventName | (string & {}), callback: (data: T) => void): () => void;
 }
 
 declare global {

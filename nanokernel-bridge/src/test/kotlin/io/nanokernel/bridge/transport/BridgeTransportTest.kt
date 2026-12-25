@@ -117,6 +117,32 @@ class BridgeTransportTest {
     }
 
     @Test
+    fun `legacy mode forces JavascriptInterface and skips document-start script`() {
+        val webView = mockk<WebView>(relaxed = true)
+        mockkStatic(androidx.webkit.WebViewCompat::class)
+        try {
+            val binding = BridgeTransport.bind(
+                webView,
+                router,
+                ctx,
+                "/*js*/",
+                io.nanokernel.bridge.BridgeDispatchers(Dispatchers.Unconfined, Dispatchers.Unconfined, Dispatchers.Unconfined),
+                BridgeTransportMode.LEGACY_JS_INTERFACE
+            )
+
+            verify(exactly = 1) { webView.addJavascriptInterface(any(), NATIVE_DISPATCH_OBJECT) }
+            verify(exactly = 0) { androidx.webkit.WebViewCompat.addWebMessageListener(any(), any(), any(), any()) }
+            verify(exactly = 0) { androidx.webkit.WebViewCompat.addDocumentStartJavaScript(any(), any(), any()) }
+
+            binding.unbind()
+            verify(exactly = 1) { webView.removeJavascriptInterface(NATIVE_DISPATCH_OBJECT) }
+            verify(exactly = 0) { androidx.webkit.WebViewCompat.removeWebMessageListener(any(), any()) }
+        } finally {
+            unmockkStatic(androidx.webkit.WebViewCompat::class)
+        }
+    }
+
+    @Test
     fun `callback script quotes hostile payloads intact`() {
         val hostile = JSONObject().put("result", "\")</script>'\u2028\u2029").toString()
 

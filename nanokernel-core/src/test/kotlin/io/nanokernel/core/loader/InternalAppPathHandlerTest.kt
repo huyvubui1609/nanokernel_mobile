@@ -110,6 +110,18 @@ class InternalAppPathHandlerTest {
     }
 
     @Test
+    fun `csp connect-src adds https allowedDomains and drops values that could inject directives`() {
+        val withDomains = InternalAppPathHandler(appDir, allowedDomains = listOf("API.Coffee-Express.com", "x.com; script-src *", "cdn.example"))
+        val csp = withDomains.handle("index.html")?.responseHeaders?.get("Content-Security-Policy")
+
+        assertTrue(csp!!.contains("connect-src 'self' https://api.coffee-express.com https://cdn.example;"))
+        assertTrue(!csp.contains("script-src *"))
+        assertTrue(handler.handle("index.html")?.responseHeaders?.get("Content-Security-Policy")!!.contains("connect-src 'self';"))
+        // Error responses carry the same policy.
+        assertEquals(csp, withDomains.handle("missing.html")?.responseHeaders?.get("Content-Security-Policy"))
+    }
+
+    @Test
     fun `serves bridge script fallback only when provided`() {
         assertEquals(404, handler.handle("__nanokernel/bridge.js")?.statusCode)
 

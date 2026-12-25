@@ -35,3 +35,4 @@ graphify-out/** linguist-vendored=true
 *.md linguist-documentation=true
 tooling/nanopack/dist/** linguist-generated=true
 tooling/nanopack/dist/** linguist-vendored=true
+*.bin binary

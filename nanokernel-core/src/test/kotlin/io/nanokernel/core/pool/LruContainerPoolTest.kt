@@ -18,6 +18,7 @@ class LruContainerPoolTest {
     private class FakeContainer(override val appId: String, override var currentState: MiniAppState) : MiniAppContainer {
         override val containerId = "c-$appId"
         override val containerView: View = mockk()
+        override val isForeground get() = currentState == MiniAppState.Visible
         override suspend fun show() = NanoResult.Success(Unit).also { currentState = MiniAppState.Visible }
         override suspend fun hide() = NanoResult.Success(Unit).also { currentState = MiniAppState.Background }
         override suspend fun terminate() = NanoResult.Success(Unit).also { currentState = MiniAppState.Destroyed }

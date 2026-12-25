@@ -147,6 +147,25 @@ class NapPackageInstallerTest {
         assertEquals(PackageInstallError.PackageTooLarge, (result as NanoResult.Error).error)
     }
 
+    @Test
+    fun `assetDigest golden values match nanopack`() {
+        // Same inputs and hex as tooling/nanopack/src/nap.test.ts; a change on either side breaks both.
+        assertEquals(
+            "08c46bd88d9969b8486deee874dc393e7a705d531212792507cff2af376ab7e6",
+            NapPackageInstaller.computeAssetDigest(assets, verifier)
+        )
+        val sortCase = mapOf(
+            "b.txt" to "b".toByteArray(),
+            "B.txt" to "B".toByteArray(),
+            "caf\u00e9/x.js" to "x".toByteArray(),
+            "a/b.css" to ByteArray(0)
+        )
+        assertEquals(
+            "264e1ccee7b048e7c75cfe1eaa83da570ff0cc91d551b0b5ef7c88051ec0d4c6",
+            NapPackageInstaller.computeAssetDigest(sortCase, verifier)
+        )
+    }
+
     private fun buildPackage(
         appId: String = "com.demo.coffee",
         signingKey: Ed25519PrivateKeyParameters = privateKey,

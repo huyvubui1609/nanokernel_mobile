@@ -1,8 +1,10 @@
 package io.nanokernel.core
 
 import android.content.Context
+import android.graphics.Color
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.core.app.ComponentActivity
 import androidx.lifecycle.LifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import androidx.webkit.WebViewFeature
@@ -29,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,6 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -92,6 +96,16 @@ class WebViewMiniAppContainerTest {
     }
 
     @Test
+    fun `the WebView is transparent while loading and white once the entry page finished`() {
+        val c = container()
+        assertEquals(Color.TRANSPARENT, shadowOf(c.containerView as WebView).backgroundColor)
+
+        c.finishLoading()
+
+        assertEquals(Color.WHITE, shadowOf(c.containerView as WebView).backgroundColor)
+    }
+
+    @Test
     fun `entry page finished emits onAppLaunch then onAppShow to this app only`() {
         val c = container()
         c.finishLoading("$entryUrl#other")
@@ -133,6 +147,81 @@ class WebViewMiniAppContainerTest {
         assertTrue(c.terminate() is NanoResult.Error)
         assertTrue(c.show() is NanoResult.Error)
         assertTrue(router.events.isEmpty())
+    }
+
+    @Test
+    fun `a host stopped while the entry page loads gets the app in Background once the page has finished`() {
+        val c = container()
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        host.get().setContentView(c.containerView)
+        host.get().lifecycle.addObserver(MiniAppLifecycleObserver(c, CoroutineScope(Dispatchers.Unconfined)))
+
+        host.pause().stop() // Home or screen off before the page finished: Launching cannot take the hide
+        assertEquals(MiniAppState.Launching, c.currentState)
+        assertFalse(c.isForeground)
+        c.finishLoading()
+
+        assertEquals(MiniAppState.Background, c.currentState)
+        assertEquals(listOf("onAppLaunch", "onAppShow", "onAppHide"), router.events.map { it.first })
+
+        host.restart().start().resume()
+        assertEquals(MiniAppState.Visible, c.currentState)
+        assertTrue(c.isForeground)
+    }
+
+    @Test
+    fun `an observer added after the host paused still sends the loading app to Background`() {
+        val c = container()
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup().pause()
+
+        // The launch call returned after Home was pressed, so this observer never sees an onPause.
+        host.get().lifecycle.addObserver(MiniAppLifecycleObserver(c, CoroutineScope(Dispatchers.Unconfined)))
+        assertFalse(c.isForeground)
+        c.finishLoading()
+        assertEquals(MiniAppState.Background, c.currentState)
+
+        host.resume()
+        assertEquals(MiniAppState.Visible, c.currentState)
+    }
+
+    @Test
+    fun `an observer added after the host stopped still sends the loading app to Background`() {
+        val c = container()
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup().pause().stop()
+
+        // In CREATED state LifecycleRegistry replays onCreate only (not onStart).
+        host.get().lifecycle.addObserver(MiniAppLifecycleObserver(c, CoroutineScope(Dispatchers.Unconfined)))
+        assertFalse(c.isForeground)
+        c.finishLoading()
+        assertEquals(MiniAppState.Background, c.currentState)
+
+        host.restart().start().resume()
+        assertEquals(MiniAppState.Visible, c.currentState)
+    }
+
+    @Test
+    fun `an observer added after the host stopped hides a visible app immediately`() {
+        val c = container().apply { finishLoading() }
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup().pause().stop()
+
+        host.get().lifecycle.addObserver(MiniAppLifecycleObserver(c, CoroutineScope(Dispatchers.Unconfined)))
+
+        assertEquals(MiniAppState.Background, c.currentState)
+        assertFalse(c.isForeground)
+    }
+
+    @Test
+    fun `a host that is back before the entry page finishes keeps the app Visible`() {
+        val c = container()
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        host.get().lifecycle.addObserver(MiniAppLifecycleObserver(c, CoroutineScope(Dispatchers.Unconfined)))
+
+        host.pause().resume()
+        assertTrue(c.isForeground)
+        c.finishLoading()
+
+        assertEquals(MiniAppState.Visible, c.currentState)
+        assertEquals(listOf("onAppLaunch", "onAppShow"), router.events.map { it.first })
     }
 
     @Test

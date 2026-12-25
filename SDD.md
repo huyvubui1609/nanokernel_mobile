@@ -140,16 +140,16 @@ $$\text{Origin URL: } \texttt{https://\{label\}.internal/}$$
 
 #### Integration with `WebViewAssetLoader` & `shouldInterceptRequest`
 NanoKernel leverages `androidx.webkit.WebViewAssetLoader` combined with a custom `PathHandler`. When network requests originate from the WebView:
-1. Requests matching `https://{label}.internal/.*` are intercepted by `InternalAppPathHandler` (one `WebViewAssetLoader` per app: `createMiniAppAssetLoader(appId, assetsDir)`).
+1. Requests matching `https://{label}.internal/.*` are intercepted by `InternalAppPathHandler` (one `WebViewAssetLoader` per app: `createMiniAppAssetLoader(appId, assetsDir, bridgeScript, allowedDomains)`).
 2. The path suffix is resolved relative to the verified private app storage:
    $$\text{Target File: } \texttt{context.filesDir/nanokernel/apps/\{appId\}/\{version\}/assets/\{path\}}$$
 3. If the file exists within the directory boundaries, an input stream is opened and wrapped in a `WebResourceResponse` with correct MIME-types and strict HTTP security headers:
-   - `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'`
+   - `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://{allowedDomain}...; frame-ancestors 'none'`. Each manifest `allowedDomains` host is added to `connect-src` as `https://{host}` (v0.4.0); values that are not bare host names are dropped so a manifest cannot inject another directive.
    - `X-Content-Type-Options`: `nosniff`
    - `X-Frame-Options`: `DENY`
    - No `Access-Control-Allow-Origin`: every request is same-origin, and no other app may read these assets.
 4. Any request that resolves outside the app's asset directory is rejected with `HTTP 403 Forbidden`. Requests for another app's host are not handled by this app's loader at all.
-5. Any external network request (`http://` or `https://` outside the app's own origin) is governed by `NanoKernelWebViewClient`: main-frame navigation off the app origin is always refused (`shouldOverrideUrlLoading` and `shouldInterceptRequest`), and off-origin subresources load only over https from a host listed exactly in the manifest `allowedDomains`; everything else, including another app's origin, gets `403`. The page CSP (`connect-src 'self'`) still applies on top.
+5. Any external network request (`http://` or `https://` outside the app's own origin) is governed by `NanoKernelWebViewClient`: main-frame navigation off the app origin is always refused (`shouldOverrideUrlLoading` and `shouldInterceptRequest`), and off-origin subresources load only over https from a host listed exactly in the manifest `allowedDomains`; everything else, including another app's origin, gets `403`. The page CSP (`connect-src` limited to the app origin plus the same `allowedDomains`) still applies on top.
 
 ```mermaid
 sequenceDiagram
@@ -350,7 +350,7 @@ NanoKernel replaces arbitrary JavaScript string evaluation with deterministic JS
 | `-32603` | Internal Error | Unhandled Kotlin runtime exception occurred. |
 | `-32001` | Unauthorized Action | Manifest did not declare the permission scope for this action. |
 | `-32002` | User Consent Denied | User explicitly rejected the permission prompt. |
-| `-32003` | Target Unavailable | Hardware sensor or requested service is unsupported or disabled. |
+| `-32003` | Target Unavailable | Hardware sensor or requested service is unsupported or disabled, the Android runtime permission was refused, or a scoped action was called by a Mini-App that is not in the foreground (§5.1). |
 
 ---
 
@@ -408,15 +408,16 @@ declare global {
 
 #### Internal Bridge Injection Script (`nanokernel_bridge.js`)
 
-The single source of truth is [`nanokernel-bridge/src/main/assets/nanokernel_bridge.js`](nanokernel-bridge/src/main/assets/nanokernel_bridge.js), with types in `nanokernel_bridge.d.ts` next to it. `nanopack` (Phase 4) references this file instead of keeping a copy. It is not duplicated here. Behaviour:
+The single source of truth is [`nanokernel-bridge/src/main/assets/nanokernel_bridge.js`](nanokernel-bridge/src/main/assets/nanokernel_bridge.js), with types in `nanokernel_bridge.d.ts` next to it. `nanopack` does not copy it: `nanopack build` only injects `<script src="/__nanokernel/bridge.js"></script>` as the first element of `<head>` in the entry HTML, before the asset digest is computed, so the tag is signed. It is not duplicated here. Behaviour:
 
-- Injected with `WebViewCompat.addDocumentStartJavaScript` for the app's own origin only (`MiniAppOrigin.of(appId)`) when `DOCUMENT_START_SCRIPT` is supported. Otherwise `:nanokernel-core` serves it at `/__nanokernel/bridge.js` on the app origin (`createMiniAppAssetLoader(..., bridgeScript)`) and the page loads it with a normal `<script>` tag, which `script-src 'self'` allows. Double loading is a no-op.
+- Injected with `WebViewCompat.addDocumentStartJavaScript` for the app's own origin only (`MiniAppOrigin.of(appId)`) when `DOCUMENT_START_SCRIPT` is supported. `:nanokernel-core` always serves it at `/__nanokernel/bridge.js` on the app origin (`createMiniAppAssetLoader(..., bridgeScript)`), and the nanopack-injected `<script>` tag loads it, which `script-src 'self'` allows. Where the document-start copy already ran, the tag is a no-op (the script returns early when `window.NanoKernel` exists).
 - Request ids come from `crypto.randomUUID()` (counter plus random as a fallback).
 - Each request times out after 30 s, rejecting with `{ code: -32603 }` and removing its pending entry.
 - Primary transport replies arrive through `__nanokernel_native_dispatch.onmessage`; fallback replies arrive through `evaluateJavascript("window.__nanokernel_js_callback(<JSON string literal>)")`. Push events arrive through `window.__nanokernel_js_event`.
 - `window.NanoKernel`, `__nanokernel_js_callback` and `__nanokernel_js_event` are defined non-writable and non-configurable, and `NanoKernel` is frozen.
 - A throwing event listener is logged and does not stop the other listeners.
 - Promises reject with the JSON-RPC `error` object (`{ code, message }`), never an `Error` from native.
+- Built-in targeted events delivered to a single Mini-App (`targetAppId = appId`): `onAppLaunch`, `onAppShow`, `onAppHide`, `onAppTerminate`, and `onPermissionsReset` (data `{}`, sent when the host clears that app's cached permission decisions). Types are listed in `NanoKernelEventName` in `nanokernel_bridge.d.ts`.
 
 ---
 
@@ -465,12 +466,13 @@ sequenceDiagram
     UI-->>JS: Promise.resolve(result)
 ```
 
-#### Latency Budget Target ($< 5\text{ms}$)
+#### Latency Budget Target ($< 5\text{ms}$ native)
 - **Step 1 (JSI Thread Transfer):** $< 0.4\text{ms}$
 - **Step 2 (JSON Parsing & Map Lookup):** $< 0.6\text{ms}$
 - **Step 3 (Coroutine Offload & Execution):** $< 2.5\text{ms}$ (for local hardware queries)
 - **Step 4 (evaluateJavascript Return):** $< 1.0\text{ms}$
-- **Total Round-Trip Budget:** $\le 4.5\text{ms}$
+- **Total Native Round-Trip Budget:** $\le 4.5\text{ms}$
+- **Measured End-to-End JS Round Trip:** 1.3–3.4 ms p50 across Galaxy S20, Moto G71, Pixel 7, Galaxy S24, and Pixel 9 (`docs/verification/phase4.md`). On Xiaomi 2412DPC0AG (MediaTek MT6899, API 36), native-only `WebMessageListener` processing stays under 5 ms (p50 2.60 ms, p95 4.09 ms), while end-to-end JS round trips swing from 0.8–1.7 ms p50 (CPU boosted) to 6.0–6.8 ms p50 (EAS low-OPP scaling across both native threads and ~3.2 ms p50 Chromium IPC). `BridgeBenchmarkTest` therefore asserts `< 8 ms` p50 end-to-end.
 
 ---
 
@@ -507,6 +509,8 @@ flowchart TD
 - Scope to OS permission: `scope.camera` → `CAMERA`, `scope.location` → `ACCESS_FINE_LOCATION`, `scope.biometrics` and `scope.storage.secure` → none (`USE_BIOMETRIC` is install-time).
 - The consent store is the private `SharedPreferences` file `nanokernel_consent`. Consent is not secret, so it is not encrypted; a rooted device can edit it. A dismissed sheet denies only that request and is not cached. `revokePermission` / `clearCache(appId)` delete entries.
 - `PermissionError` maps to `BridgeError` in exactly one place (`PermissionError.toBridgeError()` in `:nanokernel-bridge`).
+- Visibility gate (`MiniAppEngine`, in front of the broker): a scoped action passes only from a container that is in the foreground (`MiniAppContainer.isForeground`): `Visible`, or `Launching` with no `hide()` since, so a page can call scoped actions while it loads in the viewport, before `onAppLaunch`. Any other container (`Background`, `Terminating`, or `Launching` after the host paused or launched another app) gets `-32003` (`Target unavailable: app not visible`). The broker does not run, so no prompt is shown and a cached grant is not usable. A hidden app's page keeps running, and without this gate it could keep reading location or raise consent sheets over another app. The caller is matched by the native `containerId`. Actions without a scope (`Device.*`, `Storage.*`, `Navigation.*`) are not gated, so `onAppHide` / `onAppTerminate` handlers can still persist state.
+- The host prompt contract (sample `ComposeConsentPrompter`): each prompt carries its own answer and gets its own sheet state (`key(prompt)`), so an answer can only complete the request it was shown for and a queued prompt never inherits the previous sheet. Allow and Deny stay disabled until the sheet is fully expanded and 500 ms have passed (`CONSENT_ARM_DELAY_MS`): the Mini-App picks the moment the sheet opens, so without the delay it could slide the sheet under a tap aimed at its page. Dismissing works at once, because it grants nothing and is not remembered. The sheet says that Allow / Deny is remembered, and the Mini-App top-bar menu has "Reset permissions", which calls `MiniAppEngine.resetPermissions(appId)` (clearing the cache and emitting the targeted `onPermissionsReset` event to that app only).
 - Known limit: the `@JavascriptInterface` fallback transport cannot see the calling frame, so on old WebViews any frame in the app's WebView can call privileged actions. The broker still checks the bound `appId`; frame-level isolation only exists on the `WebMessageListener` transport.
 
 Shipped privileged action family: `SecureStorage.getItem` / `setItem` / `removeItem` (`scope.storage.secure`). Values are AES-256-GCM encrypted with a non-exportable Android Keystore key per app (alias `nanokernel_secure_{appId}`), the storage key is bound as AAD, and ciphertexts live in `nanokernel_secure_{appId}`. Key and value limits match `Storage.*`. Camera, location and biometrics handlers come later.
@@ -535,7 +539,9 @@ stateDiagram-v2
     DESTROYED --> [*]
 ```
 
-Shipped as the pure function `transition(state, event): NanoResult<MiniAppState, EngineError>` (`io.nanokernel.core.lifecycle`). Any pair not drawn above returns `EngineError.IllegalTransition` and never throws. `Launching → Terminating` was added so a container closed mid-load is still destroyed instead of leaking its WebView. `MiniAppLifecycleObserver(container, scope)` maps host `onResume` → `show()`, `onPause` → `hide()` and `onDestroy` → `terminate()`; calls that are illegal in the current state are ignored.
+Shipped as the pure function `transition(state, event): NanoResult<MiniAppState, EngineError>` (`io.nanokernel.core.lifecycle`). Any pair not drawn above returns `EngineError.IllegalTransition` and never throws. `Launching → Terminating` was added so a container closed mid-load is still destroyed instead of leaking its WebView. `MiniAppLifecycleObserver(container, scope)` maps host `onResume` → `show()`, `onPause` → `hide()` and `onDestroy` → `terminate()`; calls that are illegal in the current state are ignored, with one exception. A `hide()` that arrives while the container is `Launching` (the host paused, or another app was launched, before the entry page finished) is still refused, but the container remembers it: when the page finishes it emits `onAppLaunch` and `onAppShow`, then goes to `Background` with `onAppHide`. A `show()` before that withdraws the request. An observer added while the host is already paused or stopped sends that `hide()` itself (in `onCreate` and `onStart`), because `LifecycleRegistry` replays `onCreate` only when stopped and never sends `onPause`. Once its observer is attached, a container therefore never stays `Visible` while its host is away, where it would miss `onAppHide`, could not be evicted and would pass the visibility gate (§5.1).
+
+`MiniAppEngine.hideMiniApp(appId)` is the host's Back path. A `Visible` app goes to `Background` and stays in the pool. An app that is still `Launching` cannot be hidden (there is no `Launching` to `Background` transition), so the engine terminates it; otherwise it would turn `Visible` off-screen when its page finished, with no lifecycle observer and no way to be evicted.
 
 #### Lifecycle Event Dispatch Mapping
 
@@ -545,6 +551,7 @@ Shipped as the pure function `transition(state, event): NanoResult<MiniAppState,
 | `SHOW` | Mini-App becomes visible in viewport. | `onAppShow` | Resume animations, reconnect WebSockets. |
 | `HIDE` | Host app paused or tab switched. | `onAppHide` | Pause audio/video, pause timers. |
 | `TERMINATE` | User explicitly closes or LRU evicted. | `onAppTerminate` | Commit state to local storage synchronously. |
+| (Host Reset) | Host calls `MiniAppEngine.resetPermissions(appId)`. | `onPermissionsReset` | Clear any stale permission-declined status message (data `{}`). |
 
 DOM events reuse the bridge event path, `router.emitEvent(name, data, targetAppId = appId)`, so each event reaches only its own app. On terminate the container emits `onAppTerminate`, keeps the bridge bound for a fixed 200 ms grace (so `Storage.*` calls from the handler can finish), then unbinds, stops loading, detaches and calls `WebView.destroy()`. WebView state is never snapshotted; a Mini-App persists its own state.
 
@@ -575,8 +582,8 @@ flowchart TD
 
 - `LruContainerPool` is a `LinkedHashMap(accessOrder = true)` touched only on main. `get(appId)` (used by `launchMiniApp`) marks a container most recently used.
 - Launching a new app when the pool is full terminates the least recently used `Background` container first. If none is `Background` (e.g. all `Visible`), `admit` returns `EngineError.PoolFull` and creates nothing; `Visible` containers are never evicted.
-- One viewport: `launchMiniApp` hides any other `Visible` container before showing or creating the target.
-- The 18 MB per-app heap baseline depends on the Chromium renderer, which is shared by all WebViews in one process. It has not been measured on a device.
+- One viewport: `launchMiniApp` hides every other foreground container before showing or creating the target. One that is still `Launching` remembers the hide (§5.2) and fails the visibility gate from then on.
+- The 18 MB per-app heap baseline depends on the Chromium renderer, which is shared by all WebViews in one process. Measured on Xiaomi 2412DPC0AG (API 36) across 4 runs of `MemoryBenchmarkTest` (second Mini-App `com.nanokernel.hello` launched while `com.nanokernel.coffeeshop` stays warm in `Background`): combined Java + native heap delta is +1.0 to +1.5 MB, non-graphics `summary.*` delta is < 1 MB, and total PSS delta is −11.7 to −14.8 MB (graphics buffers drop −12.6 to −12.9 MB when switching from Coffee Express to Hello Mini-App).
 
 ---
 
@@ -724,8 +731,9 @@ Shipped implementations:
 | `BridgeTransport.bind(webView, router, context, bridgeScript)` → `BridgeBinding` | `io.nanokernel.bridge.transport` | `addWebMessageListener` (main frame + exact origin only), `@JavascriptInterface` fallback, `addDocumentStartJavaScript`. `unbind()` cancels the scope and removes the listener and script. |
 | `MiniAppOrigin.of(appId)` / `host(appId)` | `io.nanokernel.bridge.transport` | Single place that derives an app's origin; used by the bridge (allowed origin) and by `:nanokernel-core` (asset loader domain). |
 | `BridgeScript.load(context)` | `io.nanokernel.bridge.transport` | Reads `nanokernel_bridge.js` from the bridge AAR assets. |
-| `registerCoreHandlers(router, appContext, navigationHost, dispatchers, secureKeys)` | `io.nanokernel.bridge.handler` | Registers `Device.*`, `Storage.*`, `SecureStorage.*`, `Navigation.*` by string literal. `NavigationHost` is a host-supplied `fun interface`; `secureKeys` defaults to `AndroidKeystoreKeys`. |
-| `CORE_ACTION_SCOPES` | `io.nanokernel.bridge.handler` | The explicit action → scope map (`SecureStorage.*` → `scope.storage.secure`). |
+| `registerCoreHandlers(router, appContext, navigationHost, dispatchers, secureKeys, locationSource, locationTimeoutMs)` | `io.nanokernel.bridge.handler` | Registers `Device.*`, `Storage.*`, `SecureStorage.*`, `Navigation.*` and `Location.getCurrentPosition` by string literal. `NavigationHost` is a host-supplied `fun interface`; `secureKeys` defaults to `AndroidKeystoreKeys`; `locationSource` defaults to `AndroidLocationSource` and `locationTimeoutMs` to 10 s. |
+| `Location.getCurrentPosition` | `io.nanokernel.bridge.handler` | Gated by `scope.location`. `LocationManagerCompat.getCurrentLocation` (platform `getCurrentLocation` on API 30+, a single update below), provider order fused (API 31+), GPS, network. Returns `{ latitude, longitude, accuracy, timestamp }`. No fix within the timeout, no enabled provider or a revoked OS grant returns `-32003`. The host must declare `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` (Android 12+ ignores a fine-only request). |
+| `CORE_ACTION_SCOPES` | `io.nanokernel.bridge.handler` | The explicit action → scope map (`SecureStorage.*` → `scope.storage.secure`, `Location.getCurrentPosition` → `scope.location`). |
 
 ---
 
@@ -768,9 +776,10 @@ interface MiniAppContainer {
     val containerId: String
     val currentState: MiniAppState
     val containerView: View
+    val isForeground: Boolean                               // Visible, or Launching with no hide() since (§5.1 gate)
 
     suspend fun show(): NanoResult<Unit, EngineError>       // Background -> Visible, DOM onAppShow
-    suspend fun hide(): NanoResult<Unit, EngineError>       // Visible -> Background, DOM onAppHide
+    suspend fun hide(): NanoResult<Unit, EngineError>       // Visible -> Background, DOM onAppHide; remembered while Launching (§5.2)
     suspend fun terminate(): NanoResult<Unit, EngineError>  // -> Terminating -> Destroyed, DOM onAppTerminate
 }
 
@@ -790,9 +799,15 @@ class MiniAppEngine(
 ) : ComponentCallbacks2 {
     val permissionBroker: PermissionBroker
     suspend fun installPackage(packageFile: File, trustedPublicKey: ByteArray): NanoResult<MiniAppManifest, EngineError>
-    /** Pooled container (shown if Background) or a new one from the highest installed versionCode. */
+    /** Latest installed version (highest versionCode) of every app, sorted by name. */
+    suspend fun installedApps(): List<MiniAppManifest>
+    /** Pooled container (shown if it is not in the foreground) or a new one from the highest installed versionCode. */
     suspend fun launchMiniApp(appId: String): NanoResult<MiniAppContainer, EngineError>
+    /** Visible -> Background, kept in the pool. A container still Launching is terminated instead (§5.2). */
+    suspend fun hideMiniApp(appId: String): NanoResult<Unit, EngineError>
     suspend fun terminateMiniApp(appId: String): NanoResult<Unit, EngineError>
+    /** appIds in the pool, least recently used first. Main thread only. */
+    val runningAppIds: List<String>
     override fun onTrimMemory(level: Int)
     suspend fun shutdown()   // unregisters ComponentCallbacks2, destroys every container
 }
@@ -806,38 +821,56 @@ Shipped implementations:
 | `hardenWebView(webView)` | `io.nanokernel.core.view` | Applies the §3.1 WebSettings. |
 | `NanoKernelWebViewClient(appId, assetLoader, allowedDomains, pageFinished)` | `io.nanokernel.core.view` | Own origin is served only by the asset loader (404 otherwise, never the network). Off-origin main-frame navigation is always refused. Off-origin subresources load only over https from an exact `allowedDomains` host; everything else gets 403. |
 | `LruContainerPool(maxConcurrentInstances = 3)` | `io.nanokernel.core.pool` | `LinkedHashMap(accessOrder = true)`, main thread only. See §5.3. |
+| `WebViewMiniAppContainer` view | `io.nanokernel.core` | The WebView background is transparent until the entry page finishes, so the host surface shows instead of a white flash, then white (the web default for pages that set no background). The engine creates the WebView with a `ContextThemeWrapper` over the application context (`Theme.DeviceDefault` in night mode, `Theme.DeviceDefault.Light` otherwise), because WebView derives `prefers-color-scheme` from its context theme and the bare application context is always light. The scheme is fixed at launch. |
 
 ---
 
 ## 7. Developer Tooling Specification (`tooling/nanopack`)
 
-The `nanopack` utility is a cross-platform CLI designed to run on development workstations (Node.js 18+).
+The `nanopack` utility is a cross-platform CLI designed to run on development workstations (Node.js 20+).
 
 ### 7.1 CLI Commands & Workflow
 
-1. **`nanopack init <app-name>`**
-   - Scaffolds a starter Mini-App project with standard `manifest.json`, Tailwind CSS, and TypeScript runtime hooks.
-2. **`nanopack build`**
-   - Invokes frontend bundler (Vite / Rollup) to output static production assets into `./dist`.
-3. **`nanopack sign --key <ed25519-private-key.pem>`**
-   - Computes SHA-256 digest of all assets in `./dist`.
-   - Injects `assetDigest` into `manifest.json`.
-   - Signs `manifest.json` using Ed25519 to generate `signature.sig`.
-4. **`nanopack pack --output <filename.nap>`**
-   - Compresses `manifest.json`, `signature.sig`, and `assets/` into a release `.nap` bundle.
+`tooling/nanopack` is TypeScript on Node 20+ (`@noble/ed25519`, `archiver`, `commander`). A project is a `manifest.json` plus `src/` (or its own `build` script writing `dist/`). Build it once with `npm ci && npm run build` in `tooling/nanopack`, then run `node tooling/nanopack/dist/cli.js <command>`.
+
+1. **`nanopack init <dir> --app-id <id> [--name <name>]`**
+   - Scaffolds vanilla HTML/CSS/JS: `manifest.json`, `src/index.html`, `src/app.css`, `src/app.js`. No Tailwind CDN and no inline script, because the engine CSP allows only `script-src 'self'`.
+2. **`nanopack build [-p <dir>]`**
+   - Runs the project's `npm run build` if `package.json` has a `build` script (it must write `dist/`), else copies `src/` to `dist/`.
+   - Injects `<script src="/__nanokernel/bridge.js"></script>` as the first element of `<head>` in the entry HTML (idempotent), so it is covered by the digest and signature. If the page omits `<head>`, the tag goes first in the document, after a leading doctype.
+3. **`nanopack sign --key <ed25519-private-key.pem> [-p <dir>]`**
+   - Validates the manifest the way `MiniAppManifest.parse` does (safe `appId` / `version`, integer `versionCode`, known scopes, entry present in `dist/`). `allowedDomains` must pass the same host rule as the engine CSP filter (`InternalAppPathHandler.HOST`), so a value the engine would drop from `connect-src` is rejected here.
+   - Computes `assetDigest` over `dist/` with the §3.2 algorithm, writes it into `manifest.json`, and writes `signature.sig` (raw 64-byte Ed25519 over SHA-256 of the exact manifest bytes).
+4. **`nanopack pack --output <filename.nap> --public-key <public.bin> [-p <dir>]`**
+   - Runs the installer's two checks before zipping: `assetDigest` must match `dist/`, and `signature.sig` must verify against the current `manifest.json` bytes with `--public-key` (the raw 32-byte key the host trusts). A manifest or `dist/` edited after signing, or a signature from another key, is refused. Writes `manifest.json`, `signature.sig`, then `assets/**` in sorted order with a fixed timestamp, so the same inputs give the same archive.
+5. **`nanopack keygen --out <private.pem> --public-out <public.bin> [--force]`** (added in v0.4.0)
+   - Creates a PKCS#8 Ed25519 key (mode 0600) and the raw 32-byte public key the host embeds. Keep the private key outside the repo; `*.pem` and `*.key` are git-ignored.
+   - Refuses to run if either output file exists, because a replaced signing key cannot be recovered and every host that trusts the old public key then rejects new packages. `--force` deletes both files and creates new ones, so the new PEM is 0600 whatever mode the old file had.
 
 ```
-nanopack build & pack sequence:
-  ./src (React/Vue/JS) ──(vite build)──> ./dist ──(sha256 digest)──> manifest.json
-                                                                           │
-                                                                 (Ed25519 Sign)
-                                                                           │
-                                                                           ▼
-  package.nap <──(zip)── [manifest.json + signature.sig + assets/ (dist)]
+nanopack build, sign & pack:
+  ./src ──(copy or npm run build, inject bridge tag)──> ./dist ──(assetDigest)──> manifest.json
+                                                                                   │
+                                                                     (Ed25519 over SHA-256)
+                                                                                   ▼
+  package.nap <──(zip, sorted)── [manifest.json + signature.sig + assets/ (dist)]
 ```
+
+### 7.2 Demo fixtures
+
+`samples/coffee-shop` is built into `app/src/main/assets/fixtures/coffee-shop.nap`, signed with a throwaway dev key kept at `~/.nanokernel/dev-ed25519.pem`. Only its public key is committed, as `app/src/main/res/raw/dev_public_key.bin`. `untrusted-coffee.nap` is the same project signed with a second throwaway key, so the host shows a signature failure. To regenerate both (a new dev key also replaces the committed public key):
+
+```powershell
+node tooling/nanopack/dist/cli.js keygen --out $HOME/.nanokernel/dev-ed25519.pem --public-out app/src/main/res/raw/dev_public_key.bin  # only for a new key
+node tooling/nanopack/dist/cli.js build -p samples/coffee-shop
+node tooling/nanopack/dist/cli.js sign --key $HOME/.nanokernel/dev-ed25519.pem -p samples/coffee-shop
+node tooling/nanopack/dist/cli.js pack -p samples/coffee-shop -o app/src/main/assets/fixtures/coffee-shop.nap --public-key app/src/main/res/raw/dev_public_key.bin
+# untrusted fixture: copy samples/coffee-shop to a temp dir, keygen a second key there, sign, then pack with that key's public file to untrusted-coffee.nap
+```
+
+`FixtureContractTest` (`:app` unit test) installs the committed fixture with the committed public key, so a drift between nanopack and `NapPackageInstaller` fails the build. `assetDigest` golden values are asserted on both sides (`nap.test.ts`, `NapPackageInstallerTest`).
 
 ---
-
 ## 8. Work Breakdown Structure (WBS) & Implementation Roadmap
 
 The development of NanoKernel Mobile is organized into 4 sequential execution phases:
@@ -908,21 +941,20 @@ gantt
   - [x] Register `ComponentCallbacks2.onTrimMemory` listener to evict backgrounded containers under memory pressure (`MiniAppEngine`).
 
 ### Phase 4: Developer Tooling, Host App Showcase & Integration Verification
-- [ ] **4.1 Developer CLI Tooling (`tooling/nanopack`):**
-  - [ ] Implement CLI utility in TypeScript with `@noble/ed25519` and `archiver`.
-  - [ ] Implement `nanopack init`, `nanopack build`, `nanopack sign`, and `nanopack pack`.
-- [ ] **4.2 Demo Mini-App (Coffee Ordering Micro-Frontend):**
-  - [ ] Build offline HTML5/JS/Tailwind sample app showcasing product catalogue, location check, and simulated checkout.
-  - [ ] Bundle and sign demo into `coffee-shop.nap`.
-- [ ] **4.3 Host Super-App Integration (`:app`):**
-  - [ ] Implement Host Shell Activity with Compose TopBar, Mini-App container frame, and launcher grid.
-  - [ ] Verify end-to-end package download, Ed25519 verification, virtual origin loading, and native bridge calls.
-- [ ] **4.4 Performance & Security Test Suite:**
-  - [ ] Unit tests for Ed25519 crypto verification, Zip Slip guard, and JSON-RPC router (100% pass rate).
-  - [ ] Microbenchmarks verifying bridge round-trip latency $< 5\text{ms}$.
+- [x] **4.1 Developer CLI Tooling (`tooling/nanopack`):**
+  - [x] Implement CLI utility in TypeScript with `@noble/ed25519` and `archiver`.
+  - [x] Implement `nanopack init`, `nanopack build`, `nanopack sign`, and `nanopack pack` (plus `keygen`, §7.1). `node:test` covers digest golden values, sign/verify round trip, bridge tag injection, pack layout, the stale-signature and wrong-key refusals in `pack`, the `keygen` overwrite guard, the 0600 mode after `keygen --force` (POSIX only) and the `allowedDomains` host rule.
+- [x] **4.2 Demo Mini-App (Coffee Ordering Micro-Frontend):**
+  - [x] Build offline HTML5/JS sample app (`samples/coffee-shop`) showcasing product catalogue, location check, and simulated checkout. Plain CSS instead of Tailwind: the CSP allows only `script-src 'self'` and the bundle ships no CDN. The cart is kept in `Storage.*` and persisted on `onAppHide` / `onAppTerminate`; a demo payment token is kept in `SecureStorage.*`. It follows `prefers-color-scheme` with a dark palette. Its menu and ticket rows wrap at large system text, so a drink name is not broken inside a word.
+  - [x] Bundle and sign demo into `coffee-shop.nap` (§7.2), plus `untrusted-coffee.nap` for the signature-failure state.
+- [x] **4.3 Host Super-App Integration (`:app`):**
+  - [x] Implement Host Shell Activity with Compose TopBar (title from `Navigation.setTitle`, the verified manifest name always visible, isolated-origin indicator, back, a menu with Reset permissions, and close), Mini-App container frame, launcher grid that marks and can close running apps, consent sheet (Allow / Deny armed 500 ms after it has settled), `OsPermissionRequester`, predictive back, edge-to-edge, offline notice and app icon.
+  - [x] Verify end-to-end package download (bundled fixture install), Ed25519 verification, virtual origin loading, and native bridge calls: `HostEndToEndTest` and `ShowcaseTest` on 5 real devices (Android 10 to 16), see `docs/verification/phase4.md`.
+- [x] **4.4 Performance & Security Test Suite:**
+  - [x] Unit tests for Ed25519 crypto verification, Zip Slip guard, and JSON-RPC router (100% pass rate), plus the cross-language fixture contract, `MiniAppEngine`, `Location.getCurrentPosition` and CSP `allowedDomains` tests.
+  - [x] Microbenchmarks verifying bridge round-trip latency: `BridgeBenchmarkTest`, p50 1.3 to 3.4 ms on 5 BrowserStack devices (up to 4.0 ms in an earlier run), and on Xiaomi 2412DPC0AG (MT6899, API 36) 0.8–1.7 ms p50 boosted / 6.0–6.8 ms p50 throttled with native-only p50 2.60 ms / p95 4.09 ms (`docs/verification/phase4.md`). p95 / p99 exceed 5 ms when Chromium IPC + CPU scaling dominate.
 
 ---
-
 ## 9. Android 15 / 16 Platform Readiness & Modern Standards (2026 Alignment)
 
 NanoKernel Mobile is engineered and verified against the latest Google Android runtime standards:

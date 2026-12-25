@@ -12,10 +12,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -30,6 +33,7 @@ import io.nanokernel.security.permission.ConsentRequest
 import io.nanokernel.security.permission.PermissionScopes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,37 +41,55 @@ import kotlinx.coroutines.withContext
 
 /** Host-side [ConsentPrompter]: shows one [ConsentBottomSheet] at a time through [ConsentPromptHost]. */
 class ComposeConsentPrompter(val appName: (appId: String) -> String) : ConsentPrompter {
-    var pending by mutableStateOf<ConsentRequest?>(null)
+
+    /**
+     * One prompt on screen. Each carries its own answer, so a late callback from an earlier sheet can never answer
+     * the next request. Not a data class: two prompts for equal requests are still different prompts.
+     */
+    class Prompt internal constructor(val request: ConsentRequest) {
+        private val answer = CompletableDeferred<ConsentDecision>()
+
+        /** The first decision wins; later calls do nothing. */
+        fun decide(decision: ConsentDecision) {
+            answer.complete(decision)
+        }
+
+        internal suspend fun await(): ConsentDecision = answer.await()
+    }
+
+    var pending by mutableStateOf<Prompt?>(null)
         private set
-    private var answer: CompletableDeferred<ConsentDecision>? = null
     private val oneAtATime = Mutex()
 
     override suspend fun prompt(request: ConsentRequest): ConsentDecision = oneAtATime.withLock {
         withContext(Dispatchers.Main) {
-            val deferred = CompletableDeferred<ConsentDecision>().also { answer = it }
-            pending = request
+            val prompt = Prompt(request).also { pending = it }
             try {
-                deferred.await()
+                prompt.await()
             } finally {
                 pending = null
-                answer = null
             }
         }
-    }
-
-    fun decide(decision: ConsentDecision) {
-        answer?.complete(decision)
     }
 }
 
 /** Place once in the host UI; renders the sheet while a prompt is pending. */
 @Composable
 fun ConsentPromptHost(prompter: ComposeConsentPrompter) {
-    val request = prompter.pending ?: return
-    ConsentBottomSheet(prompter.appName(request.appId), request.scope, request.reason, prompter::decide)
+    val prompt = prompter.pending ?: return
+    // A queued prompt can replace this one without a frame in between. key() gives each prompt a fresh sheet:
+    // reused state would keep the sheet hidden and hand the previous prompt's answer to this one on dismiss.
+    key(prompt) {
+        ConsentBottomSheet(prompter.appName(prompt.request.appId), prompt.request.scope, prompt.request.reason, prompt::decide)
+    }
 }
 
-/** Allow is the primary action; Deny is secondary. Dismissing (swipe, scrim, back) reports [ConsentDecision.DISMISS]. */
+/**
+ * Allow is the primary action; Deny is secondary. Dismissing (swipe, scrim, back) reports [ConsentDecision.DISMISS].
+ * Both buttons stay disabled until the sheet has settled and [CONSENT_ARM_DELAY_MS] has passed. The Mini-App picks
+ * the moment the sheet opens, so without the delay it could slide the sheet under a tap the user aimed at the page.
+ * Dismissing works at once: it grants nothing and is not remembered.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConsentBottomSheet(
@@ -80,6 +102,13 @@ fun ConsentBottomSheet(
     val coroutineScope = rememberCoroutineScope()
     // A dismiss callback fired by the hide animation must not override the button the user pressed.
     var chosen by remember { mutableStateOf<ConsentDecision?>(null) }
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(sheetState.currentValue) {
+        if (sheetState.currentValue == SheetValue.Expanded) {
+            delay(CONSENT_ARM_DELAY_MS)
+            armed = true
+        }
+    }
     fun close(decision: ConsentDecision) {
         chosen = decision
         coroutineScope.launch { sheetState.hide() }.invokeOnCompletion { onDecision(decision) }
@@ -103,22 +132,32 @@ fun ConsentBottomSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Text(
+                text = stringResource(R.string.consent_remembered, appName),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
                     onClick = { close(ConsentDecision.DENY) },
+                    enabled = armed,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text(stringResource(R.string.consent_deny)) }
                 Button(
                     onClick = { close(ConsentDecision.ALLOW) },
+                    enabled = armed,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text(stringResource(R.string.consent_allow)) }
             }
         }
     }
 }
+
+/** How long the fully expanded sheet must be on screen before Allow and Deny take a tap. */
+const val CONSENT_ARM_DELAY_MS = 500L
 
 @StringRes
 private fun scopeLabel(scope: String): Int? = when (scope) {

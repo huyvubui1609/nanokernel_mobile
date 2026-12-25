@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
-const val KERNEL_VERSION = "0.3.0"
+const val KERNEL_VERSION = "0.4.0"
 const val MAX_STORAGE_KEY_CHARS = 256
 const val MAX_STORAGE_VALUE_BYTES = 64 * 1024
 const val MAX_TITLE_CHARS = 256
@@ -33,7 +33,8 @@ fun interface NavigationHost {
 val CORE_ACTION_SCOPES: Map<String, String> = mapOf(
     "SecureStorage.getItem" to PermissionScopes.SECURE_STORAGE,
     "SecureStorage.setItem" to PermissionScopes.SECURE_STORAGE,
-    "SecureStorage.removeItem" to PermissionScopes.SECURE_STORAGE
+    "SecureStorage.removeItem" to PermissionScopes.SECURE_STORAGE,
+    "Location.getCurrentPosition" to PermissionScopes.LOCATION
 )
 
 /** Registers every built-in action by string literal. This is the only registration path; no scanning. */
@@ -42,7 +43,9 @@ fun registerCoreHandlers(
     appContext: Context,
     navigationHost: NavigationHost,
     dispatchers: BridgeDispatchers = BridgeDispatchers.Default,
-    secureKeys: SecureKeyProvider = AndroidKeystoreKeys
+    secureKeys: SecureKeyProvider = AndroidKeystoreKeys,
+    locationSource: LocationSource = AndroidLocationSource(appContext),
+    locationTimeoutMs: Long = LOCATION_TIMEOUT_MS
 ) {
     val storage = StorageHandlers(appContext.applicationContext, dispatchers)
     val secure = StorageHandlers(appContext.applicationContext, dispatchers, "nanokernel_secure_", SecureValueCipher(secureKeys))
@@ -55,6 +58,7 @@ fun registerCoreHandlers(
         .registerHandler("SecureStorage.getItem") { p, c -> secure.getItem(p, c) }
         .registerHandler("SecureStorage.setItem") { p, c -> secure.setItem(p, c) }
         .registerHandler("SecureStorage.removeItem") { p, c -> secure.removeItem(p, c) }
+        .registerHandler("Location.getCurrentPosition") { _, _ -> currentPosition(locationSource, locationTimeoutMs) }
         .registerHandler("Navigation.setTitle") { params, ctx ->
             val title = (params.opt("title") as? String)?.takeIf { it.length <= MAX_TITLE_CHARS }
             if (title == null) {

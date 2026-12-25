@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Coffee Express</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead">
+      <h1 class="visually-hidden">Coffee Express</h1>
+      <p class="lead">Order ahead and pick up at the counter.</p>
+    </header>
+
+    <section class="menu" aria-labelledby="menu-title">
+      <h2 id="menu-title">Menu</h2>
+      <ul class="menu-list" id="menu-list">
+        <!-- Rendered by app.js from the offline catalogue. -->
+      </ul>
+      <p class="status" id="menu-status" role="status" aria-live="polite"></p>
+      <noscript><p class="note">The menu needs JavaScript, which the NanoKernel host provides.</p></noscript>
+    </section>
+
+    <section class="ticket" aria-labelledby="ticket-title">
+      <div class="ticket-sheet">
+        <h2 id="ticket-title">Your order</h2>
+        <p class="empty" id="ticket-empty">Nothing yet. Add a drink from the menu.</p>
+        <ul class="ticket-lines" id="ticket-lines"></ul>
+        <p class="ticket-total" id="ticket-total" hidden>
+          <span>Total</span>
+          <span class="num" id="ticket-total-value"></span>
+        </p>
+
+        <div class="step" id="pickup">
+          <h3>Pick-up store</h3>
+          <p class="step-value" id="pickup-value">Not chosen</p>
+          <div class="step-actions">
+            <button type="button" class="btn" id="locate">Find nearest store</button>
+            <label class="field">
+              <span class="field-label">Or choose</span>
+              <select id="store-select"></select>
+            </label>
+          </div>
+          <p class="status" id="pickup-status" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="step" id="payment">
+          <h3>Payment</h3>
+          <p class="step-value" id="payment-value">Pay at the counter</p>
+          <div class="step-actions">
+            <button type="button" class="btn" id="save-card">Save demo card</button>
+          </div>
+          <p class="status" id="payment-status" role="status" aria-live="polite"></p>
+        </div>
+
+        <button type="button" class="btn btn-primary" id="checkout" disabled>Place order</button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section class="done" id="done" hidden aria-labelledby="done-title">
+      <h2 id="done-title">Order placed</h2>
+      <p id="done-detail"></p>
+      <div class="step-actions">
+        <button type="button" class="btn" id="new-order">Start a new order</button>
+        <button type="button" class="btn" id="close-app">Back to the super-app</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

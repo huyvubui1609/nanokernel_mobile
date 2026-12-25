@@ -135,7 +135,8 @@ class ActionRouterTest {
         assertEquals(listOf("ForA", "Broadcast"), received.map { it.event })
     }
 
-    // shortcut: JVM-only proxy for the < 5 ms round trip; the real budget needs an instrumented device test in Phase 4
+    // JVM-only proxy for router overhead; the end-to-end < 5 ms budget is measured on real devices by
+    // :app BridgeBenchmarkTest (BrowserStack, see docs/verification/phase4.md).
     @Test
     fun `median dispatch of a no-op handler is under 1 ms`() {
         val router = ActionRouter(BridgeDispatchers(Dispatchers.Default, Dispatchers.IO, Dispatchers.Unconfined), allowAll)

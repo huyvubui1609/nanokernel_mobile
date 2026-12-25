@@ -3,10 +3,15 @@ package io.nanokernel.core
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.view.ContextThemeWrapper
+import androidx.annotation.MainThread
+import io.nanokernel.bridge.BridgeContext
 import io.nanokernel.bridge.BridgeDispatchers
+import io.nanokernel.bridge.PermissionGate
 import io.nanokernel.bridge.handler.CORE_ACTION_SCOPES
 import io.nanokernel.bridge.handler.NavigationHost
 import io.nanokernel.bridge.handler.registerCoreHandlers
+import io.nanokernel.bridge.protocol.BridgeError
 import io.nanokernel.bridge.router.ActionRouter
 import io.nanokernel.bridge.router.brokerPermissionGate
 import io.nanokernel.bridge.transport.BridgeScript
@@ -29,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -70,7 +76,27 @@ class MiniAppEngine(
     val permissionBroker = PermissionBroker(
         appContext, { declaredScopes[it].orEmpty() }, consentPrompter, osPermissionRequester, dispatchers.io
     )
-    private val router = ActionRouter(dispatchers, brokerPermissionGate(permissionBroker, CORE_ACTION_SCOPES))
+    private val brokerGate = brokerPermissionGate(permissionBroker, CORE_ACTION_SCOPES)
+
+    /**
+     * Scoped actions are only for the app the user is looking at ([MiniAppContainer.isForeground]): Visible, or
+     * still loading in the viewport. A hidden (Background) or closing app, and one whose host left while it was
+     * loading, gets -32003 (TargetUnavailable) before the broker runs, so it can neither use a granted capability
+     * nor raise a consent prompt over another app. Actions without a scope are not affected.
+     */
+    internal val permissionGate = PermissionGate { action, context ->
+        if (action in CORE_ACTION_SCOPES && !isForeground(context)) {
+            BridgeError.TargetUnavailable("app not visible")
+        } else {
+            brokerGate.check(action, context)
+        }
+    }
+    internal val router = ActionRouter(dispatchers, permissionGate)
+
+    /** appIds of the running (pooled) Mini-Apps, least recently used first. */
+    @get:MainThread
+    val runningAppIds: List<String>
+        get() = pool.lruOrder.filter { it.currentState != MiniAppState.Terminating }.map { it.appId }
 
     init {
         registerCoreHandlers(router, appContext, navigationHost, dispatchers)
@@ -93,12 +119,20 @@ class MiniAppEngine(
             }
         }
 
+    /** Latest installed version of every app (highest versionCode), sorted by name. */
+    suspend fun installedApps(): List<MiniAppManifest> = withContext(dispatchers.io) {
+        appsRoot.listFiles { f -> f.isDirectory }.orEmpty()
+            .mapNotNull { latestInstalled(it.name)?.manifest }
+            .sortedBy { it.name }
+    }
+
     /** Returns the pooled container (shown again if it was in Background) or launches the latest installed version. */
     suspend fun launchMiniApp(appId: String): NanoResult<MiniAppContainer, EngineError> = withContext(dispatchers.main) {
         launchLock.withLock {
             pool.get(appId)?.let { running ->
                 hideOthers(appId)
-                if (running.currentState == MiniAppState.Background) running.show()
+                // Background becomes Visible; an app hidden while it was still Launching gets that hide withdrawn.
+                if (!running.isForeground) running.show()
                 return@withContext NanoResult.Success(running)
             }
             val installed = withContext(dispatchers.io) { latestInstalled(appId) }
@@ -108,13 +142,29 @@ class MiniAppEngine(
             declaredScopes[appId] = installed.manifest.permissions.toSet()
             // shortcut: WebViews use the application context so pooled containers never leak an Activity;
             // switch to MutableContextWrapper if <select> popups or autofill need an Activity.
-            pool.admit { WebViewMiniAppContainer(appContext, installed, router, script, dispatchers) }
+            pool.admit { WebViewMiniAppContainer(themedContext(), installed, router, script, dispatchers) }
         }
+    }
+
+    /**
+     * Sends the app to Background and keeps it in the pool. An app that is still Launching cannot be hidden
+     * (SDD 5.2 has no Launching -> Background), so it is terminated instead of being left to turn Visible off-screen.
+     */
+    suspend fun hideMiniApp(appId: String): NanoResult<Unit, EngineError> = withContext(dispatchers.main) {
+        val container = pool.lruOrder.firstOrNull { it.appId == appId }
+            ?: return@withContext NanoResult.Error(EngineError.NotRunning(appId))
+        if (container.currentState == MiniAppState.Launching) terminateMiniApp(appId) else container.hide()
     }
 
     suspend fun terminateMiniApp(appId: String): NanoResult<Unit, EngineError> = withContext(dispatchers.main) {
         val container = pool.remove(appId) ?: return@withContext NanoResult.Error(EngineError.NotRunning(appId))
         container.terminate()
+    }
+
+    /** Clears cached consent decisions for [appId] and sends `onPermissionsReset` to that app only. */
+    suspend fun resetPermissions(appId: String) {
+        permissionBroker.clearCache(appId)
+        router.emitEvent(ON_PERMISSIONS_RESET, JSONObject(), targetAppId = appId)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -137,8 +187,27 @@ class MiniAppEngine(
         scope.cancel()
     }
 
+    // The pool is main-thread only and the gate runs on the bridge compute thread. lruOrder, unlike get, does not
+    // count as a use, so a hidden app cannot keep itself from eviction by calling scoped actions.
+    private suspend fun isForeground(context: BridgeContext): Boolean = withContext(dispatchers.main) {
+        pool.lruOrder.any { it.containerId == context.containerId && it.isForeground }
+    }
+
+    // WebView reports prefers-color-scheme from its context's theme (isLightTheme), and the application context
+    // always carries the platform light theme.
+    // shortcut: the scheme is fixed at launch, so a pooled app keeps it across a night-mode switch until it is
+    // relaunched; re-theme in onConfigurationChanged if hosts need a live switch.
+    private fun themedContext(): Context {
+        val night = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        return ContextThemeWrapper(
+            appContext,
+            if (night) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
+        )
+    }
+
+    // A Launching one cannot go to Background yet; it remembers the hide and applies it when its page has finished.
     private suspend fun hideOthers(appId: String) {
-        pool.lruOrder.filter { it.appId != appId && it.currentState == MiniAppState.Visible }.forEach { it.hide() }
+        pool.lruOrder.filter { it.appId != appId && it.isForeground }.forEach { it.hide() }
     }
 
     // shortcut: no package registry yet, so "latest" is the highest versionCode among installed version dirs.
@@ -154,5 +223,9 @@ class MiniAppEngine(
         (MiniAppManifest.parse(File(dir, NapPackageInstaller.MANIFEST).readBytes()) as? NanoResult.Success)?.data
     } catch (e: IOException) {
         null
+    }
+
+    companion object {
+        const val ON_PERMISSIONS_RESET = "onPermissionsReset"
     }
 }

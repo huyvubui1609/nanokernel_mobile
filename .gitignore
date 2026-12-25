@@ -71,3 +71,6 @@ client_secret*.json
 graphify-out/
 .hallmark/
 .agents/
+
+# Raw device-cloud evidence (videos, logs); curated copies live in docs/verification/
+verification-out/

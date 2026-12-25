@@ -11,20 +11,32 @@ import java.io.IOException
 
 /**
  * Serves files from [appDir]. When [bridgeScript] is set, also serves it at [BridgeScript.FALLBACK_PATH]
- * for WebViews without DOCUMENT_START_SCRIPT.
+ * (pages load it through the tag `nanopack build` injects; it is a no-op where the document-start script already ran).
+ * [allowedDomains] from the verified manifest are added to CSP `connect-src` as `https://{host}`.
  */
 class InternalAppPathHandler(
     private val appDir: File,
-    private val bridgeScript: String? = null
+    private val bridgeScript: String? = null,
+    allowedDomains: List<String> = emptyList()
 ) : WebViewAssetLoader.PathHandler {
 
+    private val headers = securityHeaders(allowedDomains)
+
     companion object {
-        // Same-origin only: each app has its own origin, so no CORS header and no shared-origin allowance.
-        val DEFAULT_SECURITY_HEADERS = mapOf(
-            "Content-Security-Policy" to "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none';",
-            "X-Content-Type-Options" to "nosniff",
-            "X-Frame-Options" to "DENY"
-        )
+        // Bare host names only, so a manifest value can never inject another CSP directive.
+        private val HOST = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+
+        /** Same-origin only, plus https `fetch` to the manifest allow-list. No CORS header and no shared-origin allowance. */
+        fun securityHeaders(allowedDomains: List<String>): Map<String, String> {
+            val connect = (listOf("'self'") + allowedDomains.map { it.lowercase() }.filter { HOST.matches(it) }.map { "https://$it" })
+                .distinct().joinToString(" ")
+            return mapOf(
+                "Content-Security-Policy" to "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src $connect; frame-ancestors 'none';",
+                "X-Content-Type-Options" to "nosniff",
+                "X-Frame-Options" to "DENY"
+            )
+        }
+
 
         private val EXTENSION_MIME_MAP = mapOf(
             "html" to "text/html",
@@ -49,7 +61,7 @@ class InternalAppPathHandler(
     override fun handle(path: String): WebResourceResponse? {
         if (bridgeScript != null && path == BridgeScript.FALLBACK_PATH) {
             return WebResourceResponse(
-                "application/javascript", "UTF-8", 200, "OK", DEFAULT_SECURITY_HEADERS,
+                "application/javascript", "UTF-8", 200, "OK", headers,
                 ByteArrayInputStream(bridgeScript.toByteArray(Charsets.UTF_8))
             )
         }
@@ -74,7 +86,7 @@ class InternalAppPathHandler(
         return try {
             val mimeType = resolveMimeType(resolvedFile)
             val inputStream = FileInputStream(resolvedFile)
-            WebResourceResponse(mimeType, "UTF-8", 200, "OK", DEFAULT_SECURITY_HEADERS, inputStream)
+            WebResourceResponse(mimeType, "UTF-8", 200, "OK", headers, inputStream)
         } catch (e: IOException) {
             createErrorResponse(404, "Not Found")
         }
@@ -93,7 +105,7 @@ class InternalAppPathHandler(
             "UTF-8",
             status,
             reason,
-            DEFAULT_SECURITY_HEADERS,
+            headers,
             ByteArrayInputStream("$status $reason".toByteArray(Charsets.UTF_8))
         )
     }

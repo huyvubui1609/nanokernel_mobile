@@ -65,6 +65,14 @@ class BridgeBinding internal constructor(private val release: () -> Unit) {
     }
 }
 
+/** Selects bridge transport and script-injection path. Production always uses [AUTO]. */
+enum class BridgeTransportMode {
+    /** Uses `WebMessageListener` and `DOCUMENT_START_SCRIPT` when the WebView supports them. */
+    AUTO,
+    /** Forces `@JavascriptInterface` and `/__nanokernel/bridge.js` fallback for tests. */
+    LEGACY_JS_INTERFACE
+}
+
 object BridgeTransport {
 
     /**
@@ -80,17 +88,22 @@ object BridgeTransport {
         router: BridgeRouter,
         context: BridgeContext,
         bridgeScript: String,
-        dispatchers: BridgeDispatchers = BridgeDispatchers.Default
+        dispatchers: BridgeDispatchers = BridgeDispatchers.Default,
+        mode: BridgeTransportMode = BridgeTransportMode.AUTO
     ): BridgeBinding {
         val scope = CoroutineScope(SupervisorJob() + dispatchers.compute)
         val origin = MiniAppOrigin.of(context.appId)
         val origins = setOf(origin)
+        val useWebMessage = mode == BridgeTransportMode.AUTO &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        val useDocumentStart = mode == BridgeTransportMode.AUTO &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
         fun evaluate(function: String, json: String) {
             if (isTrustedPage(webView.url, origin)) webView.evaluateJavascript(jsCall(function, json), null)
         }
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (useWebMessage && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(
                 webView, NATIVE_DISPATCH_OBJECT, origins, messageListener(router, context, origin, scope, dispatchers.main)
             )
@@ -108,9 +121,9 @@ object BridgeTransport {
             )
         }
 
-        // shortcut: without DOCUMENT_START_SCRIPT the page must load `__nanokernel/bridge.js` itself (served by core);
-        // nanopack injects that tag in Phase 4.
-        val scriptHandler = if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        // Without DOCUMENT_START_SCRIPT the page loads `__nanokernel/bridge.js` (served by core) through the tag
+        // `nanopack build` injects and signs into the entry HTML; the script is idempotent, so both paths can run.
+        val scriptHandler = if (useDocumentStart && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(webView, bridgeScript, origins)
         } else {
             null
@@ -132,7 +145,7 @@ object BridgeTransport {
             if (scriptHandler != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 scriptHandler.remove()
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (useWebMessage && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebViewCompat.removeWebMessageListener(webView, NATIVE_DISPATCH_OBJECT)
             } else {
                 webView.removeJavascriptInterface(NATIVE_DISPATCH_OBJECT)

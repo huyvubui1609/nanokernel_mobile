@@ -1,10 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">NanoKernel Sample</string>
     <string name="consent_title">Allow %1$s to %2$s?</string>
     <string name="consent_allow">Allow</string>
     <string name="consent_deny">Deny</string>
+    <string name="consent_remembered">Allow or Deny is remembered for %1$s. To change it later, open the menu in the top bar and choose Reset permissions.</string>
     <string name="scope_camera">use your camera</string>
     <string name="scope_location">use your precise location</string>
     <string name="scope_biometrics">use fingerprint or face unlock</string>
     <string name="scope_storage_secure">store encrypted data on this device</string>
+
+    <string name="launcher_title">Mini-Apps</string>
+    <string name="verifying_packages">Verifying signed packages</string>
+    <string name="no_apps">No Mini-Apps are installed yet.</string>
+    <string name="app_version">Version %1$s</string>
+    <string name="app_version_running">Version %1$s, running</string>
+    <string name="action_open">Open</string>
+    <string name="action_opening">Opening</string>
+    <string name="action_back">Back</string>
+    <string name="action_close">Close Mini-App</string>
+    <string name="action_close_running">Close</string>
+    <string name="action_menu">More options</string>
+    <string name="action_reset_permissions">Reset permissions</string>
+    <string name="permissions_reset">%1$s will ask again the next time it needs a permission. Try the action again.</string>
+    <string name="isolated_origin">Isolated origin</string>
+    <string name="isolated_origin_of">%1$s, isolated origin</string>
+    <string name="secure_origin">%1$s runs on its own isolated origin, %2$s</string>
+    <string name="offline_notice">You are offline. Installed Mini-Apps still open; anything they fetch from the network will fail.</string>
+    <string name="blocked_title">Blocked packages</string>
+    <string name="blocked_explainer">These bundled packages failed verification and were not installed.</string>
+
+    <string name="error_signature">Signature does not match the trusted publisher key.</string>
+    <string name="error_digest">Files were changed after the package was signed.</string>
+    <string name="error_manifest">The signed manifest is invalid.</string>
+    <string name="error_too_large">The package is larger than the 32 MB limit.</string>
+    <string name="error_archive">The package archive is malformed.</string>
+    <string name="error_not_installed">This Mini-App is not installed.</string>
+    <string name="error_not_running">This Mini-App is not running.</string>
+    <plurals name="error_pool_full">
+        <item quantity="one">Only %1$d Mini-App can run at once. Close the running one in this list and try again.</item>
+        <item quantity="other">Up to %1$d Mini-Apps can run at once. Close a running one in this list and try again.</item>
+    </plurals>
+    <string name="error_storage">The package could not be read from storage.</string>
+    <string name="error_generic">Something went wrong. Try again.</string>
 </resources>
