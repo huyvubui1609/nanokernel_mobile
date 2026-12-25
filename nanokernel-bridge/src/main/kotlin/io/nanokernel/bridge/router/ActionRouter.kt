@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class ActionRouter(
     private val dispatchers: BridgeDispatchers,
-    private val permissionGate: PermissionGate = PermissionGate.AllowAll
+    private val permissionGate: PermissionGate
 ) : BridgeRouter {
 
     private val handlers = ConcurrentHashMap<String, BridgeActionHandler>()

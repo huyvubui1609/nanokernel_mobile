@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="consent_title">Allow %1$s to %2$s?</string>
+    <string name="consent_allow">Allow</string>
+    <string name="consent_deny">Deny</string>
+    <string name="scope_camera">use your camera</string>
+    <string name="scope_location">use your precise location</string>
+    <string name="scope_biometrics">use fingerprint or face unlock</string>
+    <string name="scope_storage_secure">store encrypted data on this device</string>
+</resources>

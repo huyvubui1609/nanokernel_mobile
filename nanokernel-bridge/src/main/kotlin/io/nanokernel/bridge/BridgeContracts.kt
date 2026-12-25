@@ -58,12 +58,10 @@ data class BridgeDispatchers(
     }
 }
 
-/** Hook for the Phase 3 PermissionBroker. Return `null` to allow, or the error to send back. */
+/**
+ * Runs before every handler. Return `null` to allow, or the error to send back.
+ * Production wiring is [io.nanokernel.bridge.router.brokerPermissionGate]; there is deliberately no allow-all default.
+ */
 fun interface PermissionGate {
     suspend fun check(action: String, context: BridgeContext): BridgeError?
-
-    companion object {
-        // shortcut: allow-all until Phase 3 PermissionBroker
-        val AllowAll = PermissionGate { _, _ -> null }
-    }
 }

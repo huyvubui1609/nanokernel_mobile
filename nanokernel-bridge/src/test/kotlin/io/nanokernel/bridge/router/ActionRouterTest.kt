@@ -3,6 +3,7 @@ package io.nanokernel.bridge.router
 import io.nanokernel.bridge.BridgeContext
 import io.nanokernel.bridge.BridgeDispatchers
 import io.nanokernel.bridge.BridgeEvent
+import io.nanokernel.bridge.PermissionGate
 import io.nanokernel.bridge.protocol.BridgeError
 import io.nanokernel.security.model.NanoResult
 import kotlinx.coroutines.Dispatchers
@@ -31,13 +32,14 @@ class ActionRouterTest {
 
     private val ctx = BridgeContext(appId = "app.a", containerId = "c1")
     private val sameThread = BridgeDispatchers(Dispatchers.Unconfined, Dispatchers.Unconfined, Dispatchers.Unconfined)
+    private val allowAll = PermissionGate { _, _ -> null }
 
     private fun request(action: String, id: String = "r1") =
         """{"jsonrpc":"2.0","id":"$id","action":"$action","params":{}}"""
 
     @Test
     fun `dispatches to the registered handler`() = runTest {
-        val router = ActionRouter(sameThread)
+        val router = ActionRouter(sameThread, allowAll)
             .registerHandler("Echo.ping") { _, c -> NanoResult.Success(JSONObject().put("app", c.appId)) }
             .registerHandler("Other.noop") { _, _ -> NanoResult.Success(JSONObject()) }
 
@@ -50,28 +52,28 @@ class ActionRouterTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun `duplicate registration is rejected`() {
-        ActionRouter(sameThread)
+        ActionRouter(sameThread, allowAll)
             .registerHandler("A") { _, _ -> NanoResult.Success(JSONObject()) }
             .registerHandler("A") { _, _ -> NanoResult.Success(JSONObject()) }
     }
 
     @Test
     fun `unknown action returns -32601`() = runTest {
-        val json = JSONObject(ActionRouter(sameThread).dispatch(request("Nope.none"), ctx))
+        val json = JSONObject(ActionRouter(sameThread, allowAll).dispatch(request("Nope.none"), ctx))
         assertEquals(-32601, json.getJSONObject("error").getInt("code"))
         assertTrue(json.isNull("result"))
     }
 
     @Test
     fun `handler error result maps to its code`() = runTest {
-        val router = ActionRouter(sameThread)
+        val router = ActionRouter(sameThread, allowAll)
             .registerHandler("A") { _, _ -> NanoResult.Error(BridgeError.InvalidParams("bad")) }
         assertEquals(-32602, JSONObject(router.dispatch(request("A"), ctx)).getJSONObject("error").getInt("code"))
     }
 
     @Test
     fun `handler exception maps to -32603 without leaking text`() = runTest {
-        val router = ActionRouter(sameThread)
+        val router = ActionRouter(sameThread, allowAll)
             .registerHandler("Boom") { _, _ -> throw IllegalStateException("secret-path /data/user/0") }
 
         val raw = router.dispatch(request("Boom"), ctx)
@@ -101,7 +103,7 @@ class ActionRouterTest {
         val compute = executor.asCoroutineDispatcher()
         try {
             var handlerThread = ""
-            val router = ActionRouter(BridgeDispatchers(compute, compute, Dispatchers.Unconfined))
+            val router = ActionRouter(BridgeDispatchers(compute, compute, Dispatchers.Unconfined), allowAll)
                 .registerHandler("A") { _, _ ->
                     handlerThread = Thread.currentThread().name
                     NanoResult.Success(JSONObject())
@@ -119,7 +121,7 @@ class ActionRouterTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `emitEvent reaches only the targeted app plus broadcasts`() = runTest {
-        val router = ActionRouter(sameThread)
+        val router = ActionRouter(sameThread, allowAll)
         val received = mutableListOf<BridgeEvent>()
         val job = launch(UnconfinedTestDispatcher(testScheduler)) {
             router.eventFlow.filter { it.isFor("app.a") }.toList(received)
@@ -136,7 +138,7 @@ class ActionRouterTest {
     // shortcut: JVM-only proxy for the < 5 ms round trip; the real budget needs an instrumented device test in Phase 4
     @Test
     fun `median dispatch of a no-op handler is under 1 ms`() {
-        val router = ActionRouter(BridgeDispatchers(Dispatchers.Default, Dispatchers.IO, Dispatchers.Unconfined))
+        val router = ActionRouter(BridgeDispatchers(Dispatchers.Default, Dispatchers.IO, Dispatchers.Unconfined), allowAll)
             .registerHandler("Noop.run") { _, _ -> NanoResult.Success(JSONObject()) }
         val payload = request("Noop.run")
 

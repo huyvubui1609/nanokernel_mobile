@@ -9,11 +9,12 @@ import io.nanokernel.bridge.BridgeDispatchers
 import io.nanokernel.bridge.BridgeRouter
 import io.nanokernel.bridge.protocol.BridgeError
 import io.nanokernel.security.model.NanoResult
+import io.nanokernel.security.permission.PermissionScopes
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
-const val KERNEL_VERSION = "0.2.0"
+const val KERNEL_VERSION = "0.3.0"
 const val MAX_STORAGE_KEY_CHARS = 256
 const val MAX_STORAGE_VALUE_BYTES = 64 * 1024
 const val MAX_TITLE_CHARS = 256
@@ -28,20 +29,32 @@ fun interface NavigationHost {
     fun onNavigation(command: NavigationCommand, context: BridgeContext)
 }
 
+/** Action -> required scope. Actions not listed need no scope. Wire with [io.nanokernel.bridge.router.brokerPermissionGate]. */
+val CORE_ACTION_SCOPES: Map<String, String> = mapOf(
+    "SecureStorage.getItem" to PermissionScopes.SECURE_STORAGE,
+    "SecureStorage.setItem" to PermissionScopes.SECURE_STORAGE,
+    "SecureStorage.removeItem" to PermissionScopes.SECURE_STORAGE
+)
+
 /** Registers every built-in action by string literal. This is the only registration path; no scanning. */
 fun registerCoreHandlers(
     router: BridgeRouter,
     appContext: Context,
     navigationHost: NavigationHost,
-    dispatchers: BridgeDispatchers = BridgeDispatchers.Default
+    dispatchers: BridgeDispatchers = BridgeDispatchers.Default,
+    secureKeys: SecureKeyProvider = AndroidKeystoreKeys
 ) {
     val storage = StorageHandlers(appContext.applicationContext, dispatchers)
+    val secure = StorageHandlers(appContext.applicationContext, dispatchers, "nanokernel_secure_", SecureValueCipher(secureKeys))
     router
         .registerHandler("Device.getInfo") { _, _ -> NanoResult.Success(deviceInfo()) }
         .registerHandler("Device.getBatteryStatus") { _, _ -> batteryStatus(appContext.applicationContext) }
         .registerHandler("Storage.getItem") { p, c -> storage.getItem(p, c) }
         .registerHandler("Storage.setItem") { p, c -> storage.setItem(p, c) }
         .registerHandler("Storage.removeItem") { p, c -> storage.removeItem(p, c) }
+        .registerHandler("SecureStorage.getItem") { p, c -> secure.getItem(p, c) }
+        .registerHandler("SecureStorage.setItem") { p, c -> secure.setItem(p, c) }
+        .registerHandler("SecureStorage.removeItem") { p, c -> secure.removeItem(p, c) }
         .registerHandler("Navigation.setTitle") { params, ctx ->
             val title = (params.opt("title") as? String)?.takeIf { it.length <= MAX_TITLE_CHARS }
             if (title == null) {
@@ -95,12 +108,22 @@ private fun thermalName(status: Int): String = when (status) {
     else -> "UNKNOWN"
 }
 
-/** Plain per-app key/value storage: one SharedPreferences file per [BridgeContext.appId]. Secure storage is Phase 3. */
-internal class StorageHandlers(private val appContext: Context, private val dispatchers: BridgeDispatchers) {
+/**
+ * Per-app key/value storage: one SharedPreferences file `{filePrefix}{appId}`.
+ * With [cipher] set (SecureStorage.*), values are stored AES-256-GCM encrypted; limits apply to the plaintext.
+ */
+internal class StorageHandlers(
+    private val appContext: Context,
+    private val dispatchers: BridgeDispatchers,
+    private val filePrefix: String = "nanokernel_storage_",
+    private val cipher: SecureValueCipher? = null
+) {
 
     suspend fun getItem(params: JSONObject, context: BridgeContext): NanoResult<JSONObject, BridgeError> {
         val key = validKey(params) ?: return invalidKey()
-        val value = withContext(dispatchers.io) { prefs(context).getString(key, null) }
+        val value = withContext(dispatchers.io) {
+            prefs(context).getString(key, null)?.let { cipher?.decrypt(context.appId, key, it) ?: it }
+        }
         return NanoResult.Success(JSONObject().put("value", value ?: JSONObject.NULL))
     }
 
@@ -110,7 +133,10 @@ internal class StorageHandlers(private val appContext: Context, private val disp
         if (value == null || value.toByteArray(Charsets.UTF_8).size > MAX_STORAGE_VALUE_BYTES) {
             return NanoResult.Error(BridgeError.InvalidParams("value must be a string of at most $MAX_STORAGE_VALUE_BYTES bytes"))
         }
-        val saved = withContext(dispatchers.io) { prefs(context).edit().putString(key, value).commit() }
+        val saved = withContext(dispatchers.io) {
+            val stored = cipher?.encrypt(context.appId, key, value) ?: value
+            prefs(context).edit().putString(key, stored).commit()
+        }
         return if (saved) NanoResult.Success(JSONObject()) else NanoResult.Error(BridgeError.InternalError)
     }
 
@@ -122,7 +148,7 @@ internal class StorageHandlers(private val appContext: Context, private val disp
 
     // appId is a single safe path segment, validated by MiniAppManifest at install time.
     private fun prefs(context: BridgeContext) =
-        appContext.getSharedPreferences("nanokernel_storage_${context.appId}", Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("$filePrefix${context.appId}", Context.MODE_PRIVATE)
 
     private fun validKey(params: JSONObject): String? =
         (params.opt("key") as? String)?.takeIf { it.isNotEmpty() && it.length <= MAX_STORAGE_KEY_CHARS }

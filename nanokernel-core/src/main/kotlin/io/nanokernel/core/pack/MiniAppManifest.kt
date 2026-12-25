@@ -1,6 +1,7 @@
 package io.nanokernel.core.pack
 
 import io.nanokernel.security.model.NanoResult
+import io.nanokernel.security.permission.PermissionScopes
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -26,11 +27,15 @@ data class MiniAppManifest(
             val version = json.getString("version")
             val entry = json.optString("entry", "index.html")
             val assetDigest = json.getString("assetDigest")
+            val permissions = json.optJSONArray("permissions").toStringList()
+            val unknownScope = permissions.firstOrNull { it !in PermissionScopes.all }
             when {
                 !SAFE_SEGMENT.matches(appId) -> NanoResult.Error("Invalid appId: $appId")
                 !SAFE_SEGMENT.matches(version) -> NanoResult.Error("Invalid version: $version")
                 !isSafeRelativePath(entry) -> NanoResult.Error("Invalid entry: $entry")
                 !SHA256_HEX.matches(assetDigest) -> NanoResult.Error("Invalid assetDigest")
+                // Signed manifest: an unknown scope is a packaging error, never a runtime one.
+                unknownScope != null -> NanoResult.Error("Unknown permission scope: $unknownScope")
                 else -> NanoResult.Success(
                     MiniAppManifest(
                         appId = appId,
@@ -38,7 +43,7 @@ data class MiniAppManifest(
                         versionCode = json.getInt("versionCode"),
                         name = json.getString("name"),
                         entry = entry,
-                        permissions = json.optJSONArray("permissions").toStringList(),
+                        permissions = permissions,
                         allowedDomains = json.optJSONObject("network")
                             ?.optJSONArray("allowedDomains").toStringList(),
                         assetDigest = assetDigest.lowercase()

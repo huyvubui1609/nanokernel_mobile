@@ -116,6 +116,17 @@ class NapPackageInstallerTest {
     }
 
     @Test
+    fun `rejects signed manifest with an unknown permission scope`() {
+        val result = installer.install(buildPackage(permissions = "\"scope.location\",\"scope.contacts\""), publicKey)
+
+        assertEquals(
+            PackageInstallError.ManifestInvalid("Unknown permission scope: scope.contacts"),
+            (result as NanoResult.Error).error
+        )
+        assertFalse(appsRoot.exists())
+    }
+
+    @Test
     fun `rejects reinstall of an existing version`() {
         installer.install(buildPackage(), publicKey)
 
@@ -140,11 +151,12 @@ class NapPackageInstallerTest {
         appId: String = "com.demo.coffee",
         signingKey: Ed25519PrivateKeyParameters = privateKey,
         packedAssets: Map<String, ByteArray> = assets,
-        extra: Pair<String, String>? = null
+        extra: Pair<String, String>? = null,
+        permissions: String = "\"scope.location\""
     ): ByteArray {
         val digest = NapPackageInstaller.computeAssetDigest(assets, verifier)
         val manifest = """{"appId":"$appId","version":"1.0.0","versionCode":100,"name":"Coffee",
-            |"entry":"index.html","permissions":["scope.location"],"assetDigest":"$digest"}""".trimMargin()
+            |"entry":"index.html","permissions":[$permissions],"assetDigest":"$digest"}""".trimMargin()
             .toByteArray()
         val signature = Ed25519Signer().run {
             init(true, signingKey)

@@ -109,12 +109,13 @@ class CoreHandlersTest {
     @Test
     fun `registerCoreHandlers wires every core action`() = runTest {
         val commands = mutableListOf<NavigationCommand>()
-        val router = ActionRouter(sameThread)
-        registerCoreHandlers(router, context, { cmd, _ -> commands += cmd }, sameThread)
+        val router = ActionRouter(sameThread) { _, _ -> null }
+        registerCoreHandlers(router, context, { cmd, _ -> commands += cmd }, sameThread, softwareKeys())
 
         listOf(
             "Device.getInfo", "Device.getBatteryStatus", "Storage.getItem", "Storage.setItem",
-            "Storage.removeItem", "Navigation.setTitle", "Navigation.closeApp"
+            "Storage.removeItem", "SecureStorage.getItem", "SecureStorage.setItem", "SecureStorage.removeItem",
+            "Navigation.setTitle", "Navigation.closeApp"
         ).forEach { action ->
             val json = JSONObject(router.dispatch("""{"jsonrpc":"2.0","id":"1","action":"$action","params":{"title":"Hi","key":"k","value":"v"}}""", appA))
             assertFalse(action, !json.isNull("error") && json.getJSONObject("error").getInt("code") == -32601)
