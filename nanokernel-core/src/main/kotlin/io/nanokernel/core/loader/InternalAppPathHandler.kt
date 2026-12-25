@@ -3,13 +3,19 @@ package io.nanokernel.core.loader
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import androidx.webkit.WebViewAssetLoader
+import io.nanokernel.bridge.transport.BridgeScript
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 
+/**
+ * Serves files from [appDir]. When [bridgeScript] is set, also serves it at [BridgeScript.FALLBACK_PATH]
+ * for WebViews without DOCUMENT_START_SCRIPT.
+ */
 class InternalAppPathHandler(
-    private val appDir: File
+    private val appDir: File,
+    private val bridgeScript: String? = null
 ) : WebViewAssetLoader.PathHandler {
 
     companion object {
@@ -41,6 +47,12 @@ class InternalAppPathHandler(
     }
 
     override fun handle(path: String): WebResourceResponse? {
+        if (bridgeScript != null && path == BridgeScript.FALLBACK_PATH) {
+            return WebResourceResponse(
+                "application/javascript", "UTF-8", 200, "OK", DEFAULT_SECURITY_HEADERS,
+                ByteArrayInputStream(bridgeScript.toByteArray(Charsets.UTF_8))
+            )
+        }
         val canonicalBase = appDir.canonicalFile
         val targetFile = File(appDir, path).canonicalFile
 

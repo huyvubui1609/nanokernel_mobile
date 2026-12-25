@@ -104,4 +104,16 @@ class InternalAppPathHandlerTest {
         assertNull(loader.shouldInterceptRequest(Uri.parse("http://nanokernel.internal/demo/index.html")))
         assertNull(loader.shouldInterceptRequest(Uri.parse("https://evil.example/demo/index.html")))
     }
+
+    @Test
+    fun `serves bridge script fallback only when provided`() {
+        assertEquals(404, handler.handle("__nanokernel/bridge.js")?.statusCode)
+
+        val withScript = InternalAppPathHandler(appDir, "/*bridge*/")
+        val response = withScript.handle("__nanokernel/bridge.js")
+
+        assertEquals(200, response?.statusCode)
+        assertEquals("application/javascript", response?.mimeType)
+        assertEquals("/*bridge*/", response?.data?.bufferedReader()?.readText())
+    }
 }
