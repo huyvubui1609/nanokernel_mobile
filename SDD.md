@@ -253,6 +253,8 @@ flowchart TD
     CommitReady --> Complete([Ready for Execution])
 ```
 
+#### `assetDigest` Algorithm (shared contract with `nanopack sign`)
+For every file under `assets/` (path relative to `assets/`, `/` separators), build one line `"<sha256hex(content)>  <path>\n"` (two spaces). Sort lines by path using UTF-16 code-unit order (Kotlin `String.compareTo` / JS default `sort()`), concatenate, and take lowercase SHA-256 hex of the UTF-8 bytes. `signature.sig` is the raw 64-byte Ed25519 signature over `SHA-256(manifest.json bytes)`, so the signature covers the assets transitively. Archives may contain only `manifest.json`, `signature.sig` and `assets/**`.
 #### Zip Slip Vulnerability Mitigation
 Zip archives can contain malicious paths like `../../../../system/etc/malicious.sh`. Every extraction entry must pass canonical directory validation:
 ```kotlin
@@ -968,18 +970,19 @@ gantt
 ```
 
 ### Phase 1: Security Primitives, Cryptographic Verification & Asset Loading Pipeline
-- [ ] **1.1 Gradle Infrastructure & Dependencies Setup:**
-  - [ ] Configure `gradle/libs.versions.toml` with AndroidX WebKit, AndroidX Security Crypto, BouncyCastle/Ed25519 dependencies.
-  - [ ] Scaffold `build.gradle.kts` for `:nanokernel-security`, `:nanokernel-bridge`, `:nanokernel-core`, and `:app`.
-- [ ] **1.2 Cryptographic Verification Engine (`:nanokernel-security`):**
-  - [ ] Implement `CryptoVerifier` supporting Ed25519 signature validation over SHA-256 byte digests.
-  - [ ] Implement unit tests validating authentic vs. tampered package signatures.
-- [ ] **1.3 Safe Archive Unpacker (`:nanokernel-core`):**
-  - [ ] Implement `PackageExtractor` with canonical path Zip Slip protection.
-  - [ ] Enforce POSIX `0700` private storage permissions under `context.filesDir/nanokernel/apps/{appId}/{version}/`.
-- [ ] **1.4 Virtual Origin Asset Loader (`:nanokernel-core`):**
-  - [ ] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to `https://nanokernel.internal/{appId}/`.
-  - [ ] Implement `shouldInterceptRequest` handler ensuring strict Same-Origin Policy (SOP) isolation and CSP headers.
+- [x] **1.1 Gradle Infrastructure & Dependencies Setup:**
+  - [x] Configure `gradle/libs.versions.toml` with AndroidX WebKit, AndroidX Security Crypto, BouncyCastle/Ed25519 dependencies.
+  - [x] Scaffold `build.gradle.kts` for `:nanokernel-security`, `:nanokernel-bridge`, `:nanokernel-core`, and `:app`.
+- [x] **1.2 Cryptographic Verification Engine (`:nanokernel-security`):**
+  - [x] Implement `CryptoVerifier` supporting Ed25519 signature validation over SHA-256 byte digests.
+  - [x] Implement unit tests validating authentic vs. tampered package signatures.
+- [x] **1.3 Safe Archive Unpacker (`:nanokernel-core`):**
+  - [x] Implement `PackageExtractor` with canonical path Zip Slip protection.
+  - [x] Enforce POSIX `0700` private storage permissions under `context.filesDir/nanokernel/apps/{appId}/{version}/`.
+- [x] **1.4 Virtual Origin Asset Loader (`:nanokernel-core`):**
+  - [x] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to `https://nanokernel.internal/{appId}/`.
+  - [x] Implement `shouldInterceptRequest` handler ensuring strict Same-Origin Policy (SOP) isolation and CSP headers (`createMiniAppAssetLoader`; WebViewClient wiring lands with `NanoKernelWebView` in Phase 3).
+- [x] **1.5 Verify-Before-Write Installer (`:nanokernel-core`):** `NapPackageInstaller` verifies signature + `assetDigest` in memory, rejects unexpected/duplicate entries and oversized archives, then stages and renames into `{appId}/{version}/`.
 
 ### Phase 2: Zero-Reflection Native Bridge Engine & Coroutine Concurrency
 - [ ] **2.1 JSON-RPC 2.0 Protocol & Serialization (`:nanokernel-bridge`):**

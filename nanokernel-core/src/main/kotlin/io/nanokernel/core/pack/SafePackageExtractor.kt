@@ -14,6 +14,18 @@ class SafePackageExtractor : PackageExtractor {
     companion object {
         private const val BUFFER_SIZE = 8 * 1024
         private const val MANIFEST_FILE_NAME = "manifest.json"
+
+        /** Owner-only access: 0700 for directories, 0600 for files. Clears group/other bits first. */
+        internal fun setPrivatePermissions(file: File, isDirectory: Boolean) {
+            file.setReadable(false, false)
+            file.setWritable(false, false)
+            file.setExecutable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(true, true)
+            if (isDirectory) {
+                file.setExecutable(true, true)
+            }
+        }
     }
 
     override fun extract(
@@ -79,13 +91,5 @@ class SafePackageExtractor : PackageExtractor {
         }
 
         return NanoResult.Success(canonicalDest)
-    }
-
-    private fun setPrivatePermissions(file: File, isDirectory: Boolean) {
-        file.setReadable(true, true)
-        file.setWritable(true, true)
-        if (isDirectory) {
-            file.setExecutable(true, true)
-        }
     }
 }

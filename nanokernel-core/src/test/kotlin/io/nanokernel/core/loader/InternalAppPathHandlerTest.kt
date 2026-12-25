@@ -1,7 +1,9 @@
 package io.nanokernel.core.loader
 
+import android.net.Uri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -79,10 +81,27 @@ class InternalAppPathHandlerTest {
     }
 
     @Test
-    fun `returns 404 and blocks path traversal attempts`() {
+    fun `returns 403 and blocks path traversal attempts`() {
         val response = handler.handle("../secret.txt")
 
         assertNotNull(response)
-        assertEquals(404, response?.statusCode)
+        assertEquals(403, response?.statusCode)
+    }
+
+    @Test
+    fun `csp blocks inline scripts`() {
+        val csp = handler.handle("index.html")?.responseHeaders?.get("Content-Security-Policy")
+
+        assertTrue(csp?.contains("script-src 'self';") == true)
+    }
+
+    @Test
+    fun `asset loader serves only its own app path on the virtual https origin`() {
+        val loader = createMiniAppAssetLoader("demo", appDir)
+
+        assertEquals(200, loader.shouldInterceptRequest(Uri.parse("https://nanokernel.internal/demo/index.html"))?.statusCode)
+        assertNull(loader.shouldInterceptRequest(Uri.parse("https://nanokernel.internal/other/index.html")))
+        assertNull(loader.shouldInterceptRequest(Uri.parse("http://nanokernel.internal/demo/index.html")))
+        assertNull(loader.shouldInterceptRequest(Uri.parse("https://evil.example/demo/index.html")))
     }
 }

@@ -14,7 +14,7 @@ class InternalAppPathHandler(
 
     companion object {
         val DEFAULT_SECURITY_HEADERS = mapOf(
-            "Content-Security-Policy" to "default-src 'self' https://nanokernel.internal; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none';",
+            "Content-Security-Policy" to "default-src 'self' https://nanokernel.internal; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none';",
             "X-Content-Type-Options" to "nosniff",
             "X-Frame-Options" to "DENY",
             "Access-Control-Allow-Origin" to "https://nanokernel.internal"
@@ -46,7 +46,7 @@ class InternalAppPathHandler(
 
         // Path traversal mitigation
         if (!targetFile.path.startsWith(canonicalBase.path + File.separator) && targetFile != canonicalBase) {
-            return createNotFoundResponse()
+            return createErrorResponse(403, "Forbidden")
         }
 
         val resolvedFile = if (targetFile.isDirectory) {
@@ -56,7 +56,7 @@ class InternalAppPathHandler(
         }
 
         if (!resolvedFile.exists() || !resolvedFile.isFile) {
-            return createNotFoundResponse()
+            return createErrorResponse(404, "Not Found")
         }
 
         return try {
@@ -64,7 +64,7 @@ class InternalAppPathHandler(
             val inputStream = FileInputStream(resolvedFile)
             WebResourceResponse(mimeType, "UTF-8", 200, "OK", DEFAULT_SECURITY_HEADERS, inputStream)
         } catch (e: IOException) {
-            createNotFoundResponse()
+            createErrorResponse(404, "Not Found")
         }
     }
 
@@ -75,14 +75,14 @@ class InternalAppPathHandler(
             ?: "application/octet-stream"
     }
 
-    private fun createNotFoundResponse(): WebResourceResponse {
+    private fun createErrorResponse(status: Int, reason: String): WebResourceResponse {
         return WebResourceResponse(
             "text/plain",
             "UTF-8",
-            404,
-            "Not Found",
+            status,
+            reason,
             DEFAULT_SECURITY_HEADERS,
-            ByteArrayInputStream("404 Not Found".toByteArray(Charsets.UTF_8))
+            ByteArrayInputStream("$status $reason".toByteArray(Charsets.UTF_8))
         )
     }
 }
