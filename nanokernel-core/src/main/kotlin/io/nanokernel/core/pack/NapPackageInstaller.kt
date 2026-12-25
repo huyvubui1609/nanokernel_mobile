@@ -152,7 +152,6 @@ class NapPackageInstaller(
         if (target.exists()) {
             return NanoResult.Error(PackageInstallError.VersionAlreadyInstalled(manifest.appId, manifest.version))
         }
-        // shortcut: no package registry marks the active version yet, the Phase 3 engine owns that
         val staging = File(appDir, ".staging-${manifest.version}-${System.nanoTime()}")
 
         return when (val extracted = extractor.extract(ByteArrayInputStream(packageBytes), staging)) {
