@@ -87,6 +87,18 @@ class CoreHandlersTest {
     }
 
     @Test
+    @Config(sdk = [28])
+    fun `battery status on API 28 reports UNKNOWN thermal state instead of failing`() {
+        shadowOf(context.getSystemService(BatteryManager::class.java))
+            .setIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY, 42)
+
+        val data = (batteryStatus(context) as NanoResult.Success).data
+
+        assertEquals(42, data.getInt("level"))
+        assertEquals("UNKNOWN", data.getString("thermalState"))
+    }
+
+    @Test
     fun `missing battery level returns -32003`() {
         shadowOf(context.getSystemService(BatteryManager::class.java))
             .setIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY, Int.MIN_VALUE)

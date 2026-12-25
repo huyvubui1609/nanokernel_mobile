@@ -70,14 +70,17 @@ internal fun batteryStatus(context: Context): NanoResult<JSONObject, BridgeError
         ?: return NanoResult.Error(BridgeError.TargetUnavailable("battery"))
     val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
     if (level !in 0..100) return NanoResult.Error(BridgeError.TargetUnavailable("battery level"))
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return NanoResult.Error(BridgeError.TargetUnavailable("thermal state"))
-    val power = context.getSystemService(PowerManager::class.java)
-        ?: return NanoResult.Error(BridgeError.TargetUnavailable("thermal state"))
+    // Thermal status needs API 29; older devices still get level and charging state.
+    val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        context.getSystemService(PowerManager::class.java)?.let { thermalName(it.currentThermalStatus) }
+    } else {
+        null
+    }
     return NanoResult.Success(
         JSONObject()
             .put("level", level)
             .put("isCharging", battery.isCharging)
-            .put("thermalState", thermalName(power.currentThermalStatus))
+            .put("thermalState", thermal ?: "UNKNOWN")
     )
 }
 
