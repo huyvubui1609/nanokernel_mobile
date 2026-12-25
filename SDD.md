@@ -105,7 +105,7 @@ graph TD
     App --> Security
     Core --> Bridge
     Core --> Security
-    Bridge -.-> Security
+    Bridge --> Security
 ```
 
 ### Module Responsibilities & Build Artifacts
@@ -113,7 +113,7 @@ graph TD
 | Module | Namespace | Role & Scope | External Dependencies |
 | :--- | :--- | :--- | :--- |
 | `:nanokernel-security` | `io.nanokernel.security` | Cryptographic primitives (Ed25519 verification via BouncyCastle/Tink or native Java Security), Zip Slip mitigation, Android permissions mapping, user consent state store. | `androidx.security:security-crypto`, `kotlinx-coroutines-core` |
-| `:nanokernel-bridge` | `io.nanokernel.bridge` | JSON-RPC 2.0 protocol serialisation, `@JavascriptInterface` protocol endpoint, zero-reflection pre-compiled handler map, async Coroutine dispatchers. | `kotlinx-coroutines-core`, `kotlinx-coroutines-android` |
+| `:nanokernel-bridge` | `io.nanokernel.bridge` | JSON-RPC 2.0 protocol (`org.json`), `addWebMessageListener` / `@JavascriptInterface` transport, zero-reflection pre-compiled handler map, async Coroutine dispatchers, core handlers. Ships the JS runtime at `src/main/assets/nanokernel_bridge.js` (+ `.d.ts`). | `:nanokernel-security` (`NanoResult`), `androidx.webkit:webkit`, `kotlinx-coroutines-core`, `kotlinx-coroutines-android` |
 | `:nanokernel-core` | `io.nanokernel.core` | WebView hardening, `WebViewAssetLoader` / `shouldInterceptRequest` virtual origin handler, `.nap` package extraction, Mini-App lifecycle FSM, and LRU memory pool. | `:nanokernel-security`, `:nanokernel-bridge`, `androidx.webkit:webkit` |
 | `:app` | `io.nanokernel.sample` | Host super-app shell, bottom-sheet permission UI, sample Mini-App showcase (Coffee Ordering App), end-to-end integration test harness. | `:nanokernel-core`, Jetpack Compose BOM, Material3 |
 | `tooling/nanopack` | Node.js package | Developer CLI for bundling, manifest validation, SHA-256 digest creation, and Ed25519 signature generation. | `@noble/ed25519`, `archiver`, `commander` |
@@ -284,7 +284,7 @@ NanoKernel replaces arbitrary JavaScript string evaluation with deterministic JS
 {
   "jsonrpc": "2.0",
   "id": "req-98213",
-  "action": "Device.getBatteryLevel",
+  "action": "Device.getBatteryStatus",
   "params": {}
 }
 ```
@@ -330,6 +330,13 @@ NanoKernel replaces arbitrary JavaScript string evaluation with deterministic JS
 }
 ```
 
+**Framing rules (as shipped in Phase 2):**
+- The method field is `action`, not standard JSON-RPC `method`. `id` must be a non-blank string; `params` is optional but must be an object when present.
+- Payloads over 1 MB (UTF-16 chars) are rejected with `-32600` before parsing.
+- A request with unparseable JSON gets `"id": null`. Any other rejection echoes the request `id` when it is readable.
+- `-32603` always carries the fixed message `"Internal error"`. Exception text and stack traces never reach JS.
+- Identity (`appId`) comes from the native `BridgeContext` bound with the WebView, never from the payload.
+
 #### Standard Error Codes Table
 
 | Code | Meaning | Context / Rationale |
@@ -360,15 +367,16 @@ export interface JsonRpcRequest {
   params?: Record<string, any>;
 }
 
+/** Exactly one of `result` / `error` is non-null. `id` is null only for unparseable requests. */
 export interface JsonRpcResponse<T = any> {
   jsonrpc: '2.0';
-  id: string;
-  result?: T;
-  error?: {
+  id: string | null;
+  result: T | null;
+  error: {
     code: number;
     message: string;
     data?: any;
-  };
+  } | null;
 }
 
 export interface NanoKernelBridge {
@@ -397,82 +405,16 @@ declare global {
 ```
 
 #### Internal Bridge Injection Script (`nanokernel_bridge.js`)
-```javascript
-(function() {
-  if (window.NanoKernel) return;
 
-  const pendingRequests = new Map();
-  const eventListeners = new Map();
-  let requestIdCounter = 0;
+The single source of truth is [`nanokernel-bridge/src/main/assets/nanokernel_bridge.js`](nanokernel-bridge/src/main/assets/nanokernel_bridge.js), with types in `nanokernel_bridge.d.ts` next to it. `nanopack` (Phase 4) references this file instead of keeping a copy. It is not duplicated here. Behaviour:
 
-  window.NanoKernel = {
-    invoke: function(action, params) {
-      return new Promise((resolve, reject) => {
-        const id = 'req_' + (++requestIdCounter) + '_' + Date.now();
-        pendingRequests.set(id, { resolve, reject });
-
-        const requestPayload = JSON.stringify({
-          jsonrpc: '2.0',
-          id: id,
-          action: action,
-          params: params || {}
-        });
-
-        if (window.__nanokernel_native_dispatch) {
-          window.__nanokernel_native_dispatch.postMessage(requestPayload);
-        } else {
-          pendingRequests.delete(id);
-          reject(new Error("Native bridge endpoint is not available"));
-        }
-      });
-    },
-
-    on: function(event, callback) {
-      if (!eventListeners.has(event)) {
-        eventListeners.set(event, new Set());
-      }
-      eventListeners.get(event).add(callback);
-      return function unsubscribe() {
-        const listeners = eventListeners.get(event);
-        if (listeners) {
-          listeners.delete(callback);
-        }
-      };
-    }
-  };
-
-  // Dispatch response from Native back into JS Promise resolver
-  window.__nanokernel_js_callback = function(responseJson) {
-    try {
-      const response = JSON.parse(responseJson);
-      const handler = pendingRequests.get(response.id);
-      if (handler) {
-        pendingRequests.delete(response.id);
-        if (response.error) {
-          handler.reject(response.error);
-        } else {
-          handler.resolve(response.result);
-        }
-      }
-    } catch (e) {
-      console.error("[NanoKernel Bridge] Callback error:", e);
-    }
-  };
-
-  // Dispatch asynchronous push event from Native into registered listeners
-  window.__nanokernel_js_event = function(eventJson) {
-    try {
-      const eventMsg = JSON.parse(eventJson);
-      const listeners = eventListeners.get(eventMsg.event);
-      if (listeners) {
-        listeners.forEach(cb => cb(eventMsg.data));
-      }
-    } catch (e) {
-      console.error("[NanoKernel Bridge] Event error:", e);
-    }
-  };
-})();
-```
+- Injected with `WebViewCompat.addDocumentStartJavaScript` for `https://nanokernel.internal` when `DOCUMENT_START_SCRIPT` is supported. Otherwise `:nanokernel-core` serves it at `/{appId}/__nanokernel/bridge.js` (`createMiniAppAssetLoader(..., bridgeScript)`) and the page loads it with a normal `<script>` tag, which `script-src 'self'` allows. Double loading is a no-op.
+- Request ids come from `crypto.randomUUID()` (counter plus random as a fallback).
+- Each request times out after 30 s, rejecting with `{ code: -32603 }` and removing its pending entry.
+- Primary transport replies arrive through `__nanokernel_native_dispatch.onmessage`; fallback replies arrive through `evaluateJavascript("window.__nanokernel_js_callback(<JSON string literal>)")`. Push events arrive through `window.__nanokernel_js_event`.
+- `window.NanoKernel`, `__nanokernel_js_callback` and `__nanokernel_js_event` are defined non-writable and non-configurable, and `NanoKernel` is frozen.
+- A throwing event listener is logged and does not stop the other listeners.
+- Promises reject with the JSON-RPC `error` object (`{ code, message }`), never an `Error` from native.
 
 ---
 
@@ -489,8 +431,11 @@ To adhere to official Google AndroidX WebKit best practices (up to Android 15/16
 1. **Primary Transport (`WebViewCompat.addWebMessageListener`):**
    - When `WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)` is true, the engine uses `addWebMessageListener` bound strictly to `setOf("https://nanokernel.internal")`.
    - **Hardware-Enforced Origin Check:** Chromium verifies at the C++ IPC layer that the calling frame's origin matches `https://nanokernel.internal` before dispatching to Kotlin. This provides zero-trust defense-in-depth against malicious frames or XSS injection.
+   - The listener also drops messages where `isMainFrame == false` or `sourceOrigin` is not exactly `https://nanokernel.internal`, and replies through the `JavaScriptReplyProxy`.
 2. **Fallback Transport (`@JavascriptInterface`):**
-   - Maintained as fallback on older WebViews, secured by virtual origin SOP isolation and CSP headers.
+   - Used only when `WEB_MESSAGE_LISTENER` is unsupported. Replies go through `evaluateJavascript` with the JSON passed as a `JSONObject.quote` string literal (U+2028/U+2029 escaped), and only when the WebView URL is under `https://nanokernel.internal/{appId}/`.
+   - Known limit: `@JavascriptInterface` cannot see the calling frame, so any frame in the WebView can invoke actions.
+3. **Threading:** the listener / JavaBridge thread only hands the raw string to a `CoroutineScope` owned by the binding. Parsing and handlers run on the injected compute dispatcher (handlers switch to IO for disk). Replies post on main. `BridgeBinding.unbind()` cancels the scope.
 
 #### Pre-compiled Map Architecture & Execution Flow
 NanoKernel stores bridge handlers in an immutable, pre-registered map:
@@ -625,98 +570,37 @@ The following contracts represent the authoritative source code specification fo
 
 ### 6.1 Core Result Monad & Error Model (`:nanokernel-security` / `:nanokernel-bridge`)
 
+Shipped in Phase 1/2. There is no `io.nanokernel.common` module: `:nanokernel-bridge` depends on `:nanokernel-security` and reuses its `NanoResult`. Each module owns its own error type instead of one `NanoError` root.
+
 ```kotlin
-package io.nanokernel.common
+package io.nanokernel.security.model
 
-/**
- * Functional Result monad guaranteeing explicit error handling without uncaught runtime exceptions.
- */
-sealed class NanoResult<out T, out E : NanoError> {
+sealed class NanoResult<out T, out E> {
     data class Success<out T>(val data: T) : NanoResult<T, Nothing>()
-    data class Failure<out E : NanoError>(val error: E) : NanoResult<Nothing, E>()
-
-    val isSuccess: Boolean get() = this is Success
-    val isFailure: Boolean get() = this is Failure
-
-    inline fun <R> map(transform: (T) -> R): NanoResult<R, E> = when (this) {
-        is Success -> Success(transform(data))
-        is Failure -> this
-    }
-
-    inline fun <R> flatMap(transform: (T) -> NanoResult<R, @UnsafeVariance E>): NanoResult<R, E> = when (this) {
-        is Success -> transform(data)
-        is Failure -> this
-    }
-
-    fun getOrNull(): T? = when (this) {
-        is Success -> data
-        is Failure -> null
-    }
-
-    fun errorOrNull(): E? = when (this) {
-        is Failure -> error
-        is Success -> null
-    }
+    data class Error<out E>(val error: E) : NanoResult<Nothing, E>()
 }
 
-/**
- * Root error hierarchy for NanoKernel runtime subsystems.
- */
-sealed interface NanoError {
-    val code: Int
-    val message: String
+sealed class SecurityError {
+    data object InvalidSignature : SecurityError()
+    data object MalformedPublicKey : SecurityError()
+    data object DigestMismatch : SecurityError()
+    data class ExecutionError(val message: String, val cause: Throwable? = null) : SecurityError()
+}
+```
 
-    sealed interface Security : NanoError {
-        data class SignatureMismatch(
-            override val message: String = "Ed25519 digital signature verification failed for package manifest"
-        ) : Security { override val code = -1001 }
+```kotlin
+package io.nanokernel.bridge.protocol
 
-        data class AssetIntegrityCompromised(
-            override val message: String = "SHA-256 digest mismatch detected in unpacked assets"
-        ) : Security { override val code = -1002 }
-
-        data class ZipSlipAttempt(
-            val entryName: String,
-            override val message: String = "Path traversal detected in zip entry: $entryName"
-        ) : Security { override val code = -1003 }
-
-        data class ScopeNotDeclared(
-            val scope: String,
-            override val message: String = "Permission scope not declared in app.json: $scope"
-        ) : Security { override val code = -32001 }
-
-        data class UserConsentDenied(
-            val scope: String,
-            override val message: String = "User declined permission grant for scope: $scope"
-        ) : Security { override val code = -32002 }
-    }
-
-    sealed interface Bridge : NanoError {
-        data class ActionNotFound(
-            val action: String,
-            override val message: String = "No registered BridgeHandler found for action: $action"
-        ) : Bridge { override val code = -32601 }
-
-        data class InvalidParameters(
-            override val message: String
-        ) : Bridge { override val code = -32602 }
-
-        data class ExecutionFailed(
-            val cause: Throwable,
-            override val message: String = cause.localizedMessage ?: "Bridge execution failed"
-        ) : Bridge { override val code = -32603 }
-    }
-
-    sealed interface Package : NanoError {
-        data class FileNotFound(val path: String) : Package {
-            override val code = -2001
-            override val message = "Requested package or asset file not found: $path"
-        }
-        data class CorruptArchive(val detail: String) : Package {
-            override val code = -2002
-            override val message = "Corrupt .nap zip archive: $detail"
-        }
-    }
+/** Bridge failures, each carrying its JSON-RPC code (§4.1). `message` is sent to JS verbatim. */
+sealed class BridgeError(val code: Int, val message: String) {
+    data object ParseError : BridgeError(-32700, "Parse error")
+    data class InvalidRequest(val reason: String) : BridgeError(-32600, "Invalid request: $reason")
+    data class ActionNotFound(val action: String) : BridgeError(-32601, "Action not found: $action")
+    data class InvalidParams(val reason: String) : BridgeError(-32602, "Invalid params: $reason")
+    data object InternalError : BridgeError(-32603, "Internal error")   // never carries exception text
+    data class UnauthorizedAction(val scope: String) : BridgeError(-32001, "Scope not declared: $scope")
+    data class ConsentDenied(val scope: String) : BridgeError(-32002, "User consent denied: $scope")
+    data class TargetUnavailable(val target: String) : BridgeError(-32003, "Target unavailable: $target")
 }
 ```
 
@@ -776,58 +660,50 @@ interface PermissionBroker {
 ```kotlin
 package io.nanokernel.bridge
 
-import io.nanokernel.common.NanoError
-import io.nanokernel.common.NanoResult
+import io.nanokernel.bridge.protocol.BridgeError
+import io.nanokernel.security.model.NanoResult
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.SharedFlow
 import org.json.JSONObject
 
-/**
- * Context provided to bridge action handlers during execution.
- */
-data class BridgeContext(
-    val appId: String,
-    val containerId: String,
-    val customData: Map<String, Any> = emptyMap()
-)
+/** Built by the host when it binds a WebView. Identity is never read from the JS payload. */
+data class BridgeContext(val appId: String, val containerId: String)
 
-/**
- * Functional interface for concrete action handlers.
- */
 fun interface BridgeActionHandler {
-    suspend fun handle(
-        params: JSONObject,
-        context: BridgeContext
-    ): NanoResult<JSONObject, NanoError.Bridge>
+    suspend fun handle(params: JSONObject, context: BridgeContext): NanoResult<JSONObject, BridgeError>
 }
 
-/**
- * Zero-reflection Action Router coordinating JSON-RPC invocations.
- */
+/** `targetAppId == null` is a broadcast; use it only for host-wide signals, never app-private data. */
+data class BridgeEvent(val event: String, val data: JSONObject, val targetAppId: String?) {
+    fun isFor(appId: String): Boolean
+}
+
 interface BridgeRouter {
-    /**
-     * Registers a pre-compiled action handler mapping.
-     */
+    /** Throws IllegalArgumentException on a duplicate action name. */
     fun registerHandler(action: String, handler: BridgeActionHandler): BridgeRouter
-
-    /**
-     * Routes an incoming JSON-RPC string asynchronously on Coroutine Dispatchers.
-     */
-    suspend fun dispatch(
-        requestJson: String,
-        context: BridgeContext
-    ): String
-
-    /**
-     * Global native event stream emitting to connected Mini-Apps.
-     */
-    val eventFlow: SharedFlow<Pair<String, JSONObject>>
-
-    /**
-     * Emits an asynchronous push event down to the Mini-App JS context.
-     */
+    /** Parses, routes and serializes on the injected compute dispatcher. Unknown action -> -32601, exception -> -32603. */
+    suspend fun dispatch(requestJson: String, context: BridgeContext): String
+    val eventFlow: SharedFlow<BridgeEvent>
     suspend fun emitEvent(event: String, data: JSONObject, targetAppId: String? = null)
 }
+
+data class BridgeDispatchers(val compute: CoroutineDispatcher, val io: CoroutineDispatcher, val main: CoroutineDispatcher)
+
+/** Phase 3 PermissionBroker hook; `PermissionGate.AllowAll` until then. */
+fun interface PermissionGate {
+    suspend fun check(action: String, context: BridgeContext): BridgeError?
+}
 ```
+
+Shipped implementations:
+
+| Type | Package | Notes |
+| :--- | :--- | :--- |
+| `JsonRpcRequest` / `JsonRpcResponse` / `JsonRpcError` / `JsonRpcCodec` | `io.nanokernel.bridge.protocol` | `org.json` only; payloads over 1 MB are rejected with `-32600` before parsing. Responses always carry `jsonrpc`, `id`, `result`, `error`, exactly one of the last two non-null. |
+| `ActionRouter(dispatchers, permissionGate)` | `io.nanokernel.bridge.router` | `ConcurrentHashMap<String, BridgeActionHandler>`. |
+| `BridgeTransport.bind(webView, router, context, bridgeScript)` → `BridgeBinding` | `io.nanokernel.bridge.transport` | `addWebMessageListener` (main frame + exact origin only), `@JavascriptInterface` fallback, `addDocumentStartJavaScript`. `unbind()` cancels the scope and removes the listener and script. |
+| `BridgeScript.load(context)` | `io.nanokernel.bridge.transport` | Reads `nanokernel_bridge.js` from the bridge AAR assets. |
+| `registerCoreHandlers(router, appContext, navigationHost)` | `io.nanokernel.bridge.handler` | Registers `Device.*`, `Storage.*`, `Navigation.*` by string literal. `NavigationHost` is a host-supplied `fun interface`. |
 
 ---
 
@@ -985,20 +861,20 @@ gantt
 - [x] **1.5 Verify-Before-Write Installer (`:nanokernel-core`):** `NapPackageInstaller` verifies signature + `assetDigest` in memory, rejects unexpected/duplicate entries and oversized archives, then stages and renames into `{appId}/{version}/`.
 
 ### Phase 2: Zero-Reflection Native Bridge Engine & Coroutine Concurrency
-- [ ] **2.1 JSON-RPC 2.0 Protocol & Serialization (`:nanokernel-bridge`):**
-  - [ ] Define immutable data structures for `JsonRpcRequest`, `JsonRpcResponse`, and `JsonRpcError`.
-  - [ ] Implement high-performance non-allocating JSON parser/serializer using `org.json`.
-- [ ] **2.2 Pre-Compiled Action Router (`:nanokernel-bridge`):**
-  - [ ] Implement `BridgeRouter` backed by `ConcurrentHashMap<String, BridgeActionHandler>`.
-  - [ ] Implement Coroutine Dispatcher offloading (`Dispatchers.Default` / `Dispatchers.IO`) to protect Android UI thread.
-  - [ ] Build response callback dispatcher targeting `evaluateJavascript` on `Dispatchers.Main`.
-- [ ] **2.3 Client-Side Bridge Assets (`tooling/nanopack/runtime`):**
-  - [ ] Write `nanokernel_bridge.js` wrapper providing `window.NanoKernel.invoke()` and `window.NanoKernel.on()`.
-  - [ ] Implement Promise-tracking map and event listener multiplexer.
-- [ ] **2.4 Essential Native Action Handlers:**
-  - [ ] Implement `Device.getInfo` and `Device.getBatteryStatus`.
-  - [ ] Implement `Storage.getItem`, `Storage.setItem`, and `Storage.removeItem` (scoped per `appId`).
-  - [ ] Implement `Navigation.setTitle` and `Navigation.closeApp`.
+- [x] **2.1 JSON-RPC 2.0 Protocol & Serialization (`:nanokernel-bridge`):**
+  - [x] Define immutable data structures for `JsonRpcRequest`, `JsonRpcResponse`, and `JsonRpcError`.
+  - [x] Implement JSON parser/serializer using `org.json` (`JsonRpcCodec`, 1 MB payload cap).
+- [x] **2.2 Pre-Compiled Action Router (`:nanokernel-bridge`):**
+  - [x] Implement `BridgeRouter` backed by `ConcurrentHashMap<String, BridgeActionHandler>` (`ActionRouter`).
+  - [x] Implement Coroutine Dispatcher offloading via injected `BridgeDispatchers` (`compute` / `io`) to protect Android UI thread.
+  - [x] Build response callback dispatcher (`BridgeTransport`): `JavaScriptReplyProxy` or `evaluateJavascript` on `Dispatchers.Main`.
+- [x] **2.3 Client-Side Bridge Assets (`nanokernel-bridge/src/main/assets`):**
+  - [x] Write `nanokernel_bridge.js` wrapper providing `window.NanoKernel.invoke()` and `window.NanoKernel.on()`, plus `nanokernel_bridge.d.ts`.
+  - [x] Implement Promise-tracking map (30 s timeout) and event listener multiplexer.
+- [x] **2.4 Essential Native Action Handlers:**
+  - [x] Implement `Device.getInfo` and `Device.getBatteryStatus`.
+  - [x] Implement `Storage.getItem`, `Storage.setItem`, and `Storage.removeItem` (scoped per `appId`).
+  - [x] Implement `Navigation.setTitle` and `Navigation.closeApp`.
 
 ### Phase 3: Sandboxing, Permission Broker & Lifecycle State Machine
 - [ ] **3.1 Dynamic Permission Broker (`:nanokernel-security`):**
