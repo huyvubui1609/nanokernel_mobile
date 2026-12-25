@@ -25,12 +25,15 @@ internal const val JS_CALLBACK_FN = "__nanokernel_js_callback"
 internal const val JS_EVENT_FN = "__nanokernel_js_event"
 
 /**
- * Each Mini-App gets its own origin `https://{label}.nanokernel.internal`, so the browser isolates
- * localStorage, IndexedDB and host-only cookies per app. `label` is the first 32 hex chars of SHA-256(appId):
+ * Each Mini-App gets its own origin `https://{label}.internal`, so the browser isolates
+ * localStorage, IndexedDB and cookies per app. `label` is the first 32 hex chars of SHA-256(appId):
  * appIds may contain dots and uppercase, which would otherwise nest hosts or collide after case folding.
+ * Hosts sit directly under the reserved `.internal` TLD so every app is its own site (registrable domain):
+ * Chromium treats an unknown TLD as a registry, so under a shared parent such as `nanokernel.internal`
+ * a `Domain=nanokernel.internal` cookie would reach every sibling app. `Domain=internal` is a TLD and is rejected.
  */
 object MiniAppOrigin {
-    const val PARENT_DOMAIN = "nanokernel.internal"
+    const val PARENT_DOMAIN = "internal"
 
     fun host(appId: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(appId.toByteArray(Charsets.UTF_8))

@@ -97,11 +97,11 @@ The architectural design strictly adheres to official engineering best practices
 ### 4.1 Subsystem 1: Package Lifecycle, Integrity & Differential Caching
 - **FR-PKG-01: Cryptographic Package Verification:** The engine must reject any Mini-App package (`.nap`) whose SHA-256 manifest hash fails Ed25519 signature validation against pre-configured public keys before writing any bytes to the filesystem.
 - **FR-PKG-02: Isolated Sandbox Extraction:** Extracted assets (HTML, JS, CSS, images) must be stored strictly within the application's internal private storage (`context.filesDir/nanokernel/apps/{appId}/{version}/`) with restricted POSIX file permissions (`0700`).
-- **FR-PKG-03: Zero-Network Offline Execution:** Once verified and unpacked, the Mini-App must load and execute completely offline without requiring an active network connection, utilizing a custom `WebViewAssetLoader` / `shouldInterceptRequest` handler to serve assets strictly from memory/local storage over a secure per-app virtual origin (`https://{label}.nanokernel.internal/`, `label` = first 32 hex of SHA-256(appId)).
+- **FR-PKG-03: Zero-Network Offline Execution:** Once verified and unpacked, the Mini-App must load and execute completely offline without requiring an active network connection, utilizing a custom `WebViewAssetLoader` / `shouldInterceptRequest` handler to serve assets strictly from memory/local storage over a secure per-app virtual origin (`https://{label}.internal/`, `label` = first 32 hex of SHA-256(appId)).
 - **FR-PKG-04: Differential Version Update:** The package manager must compare semver version tags and download only altered asset chunks when upgrading an existing installed Mini-App.
 
 ### 4.2 Subsystem 2: Sandboxed Execution & Dynamic Permission Broker
-- **FR-SEC-01: Secure Virtual Origin Isolation:** Mini-Apps must never be loaded using `file:///` schemes. All traffic must be intercepted and served via a dedicated internal origin per Mini-App (`https://{label}.nanokernel.internal/`), enforcing same-origin policy (SOP) across distinct Mini-App instances so DOM storage and cookies are never shared.
+- **FR-SEC-01: Secure Virtual Origin Isolation:** Mini-Apps must never be loaded using `file:///` schemes. All traffic must be intercepted and served via a dedicated internal origin per Mini-App (`https://{label}.internal/`), enforcing same-origin policy (SOP) across distinct Mini-App instances so DOM storage and cookies are never shared.
 - **FR-SEC-02: Granular Runtime Permission Broker:** Any Mini-App invocation of privileged native services (e.g., `Device.getLocation`, `Camera.scanQR`, `Storage.setSecureKey`) must pass through a strict Policy Gate:
   1. The permission must be pre-declared in the Mini-App's `app.json` manifest.
   2. The Host user must explicitly grant consent via a native Android bottom-sheet prompt.
@@ -173,7 +173,7 @@ sequenceDiagram
         Verifier-->>Engine: Package Validated
         Engine->>Engine: Extract Assets to Internal Storage (POSIX 0700)
         Engine->>Sandbox: Initialize Process & Inject Bridge Hooks
-        Sandbox->>Engine: Request Asset (https://{label}.nanokernel.internal/index.html)
+        Sandbox->>Engine: Request Asset (https://{label}.internal/index.html)
         Engine-->>Sandbox: Serve Decrypted Byte Stream from Storage
         Sandbox->>Bridge: Notify 'onAppLaunch' Ready
         Bridge-->>Host: Render Mini-App Viewport
@@ -228,7 +228,7 @@ The entire system is planned to run and validate **100% on the user's available 
 - **Milestone 1 (Sprint 1 - Foundation & Cryptographic Packaging):**
   - Project scaffolding with Gradle Version Catalogs (`:nanokernel:core`, `:nanokernel:bridge`, `:app`).
   - Implementation of `.nap` package structure, Zip extraction, and Ed25519 signature validator.
-  - Custom `WebViewAssetLoader` serving assets over the per-app origin `https://{label}.nanokernel.internal/`.
+  - Custom `WebViewAssetLoader` serving assets over the per-app origin `https://{label}.internal/`.
 - **Milestone 2 (Sprint 2 - Zero-Reflection Native Bridge Engine):**
   - Android `@JavascriptInterface` protocol handler with JSON-RPC 2.0 framing.
   - Type-safe, non-reflective action router with asynchronous Coroutine dispatching.

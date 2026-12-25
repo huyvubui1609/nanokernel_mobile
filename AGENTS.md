@@ -17,8 +17,9 @@
 2. **Same-Origin Policy (SOP) Virtual Origin Isolation (FR-SEC-01):**
    - **Never** load Mini-Apps via `file:///` or `content://` schemes.
    - All assets must be intercepted and served strictly via `WebViewAssetLoader` over an isolated per-app internal origin:
-     $$\text{Origin: } \texttt{https://\{label\}.nanokernel.internal/}, \quad \text{label} = \text{first 32 hex of SHA-256(appId)}$$
+     $$\text{Origin: } \texttt{https://\{label\}.internal/}, \quad \text{label} = \text{first 32 hex of SHA-256(appId)}$$
    - Compute origins only through `MiniAppOrigin.of(appId)` / `MiniAppOrigin.host(appId)` (`:nanokernel-bridge`). **Never** serve two Mini-Apps from the same origin or by path under a shared host.
+   - Hosts sit directly under the `.internal` TLD. **Never** add a shared parent label (e.g. `{label}.nanokernel.internal`): Chromium would treat it as one site and let a `Domain=` cookie reach every Mini-App (verified by `CookieIsolationTest`).
    - DOM Storage (LocalStorage, IndexedDB) and Cookies must be strictly scoped to `{appId}`; the per-app origin is what enforces this.
    - The native bridge is bound to the app's origin: identity comes from the native `BridgeContext`, never from JS, and is never available on another app's origin.
 3. **Cryptographic Trust Gate & Atomic Verification (FR-PKG-01 & FR-PKG-02):**

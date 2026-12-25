@@ -103,10 +103,11 @@ class BridgeTransportTest {
     }
 
     @Test
-    fun `every app gets a distinct stable single-label origin`() {
+    fun `every app gets a distinct stable host directly under the internal TLD`() {
         val host = MiniAppOrigin.host("com.demo.coffee")
 
-        assertTrue(host, Regex("^[0-9a-f]{32}\\.nanokernel\\.internal$").matches(host))
+        // Directly under the TLD, so each app is its own site and cannot share cookies via a parent Domain.
+        assertTrue(host, Regex("^[0-9a-f]{32}\\.internal$").matches(host))
         assertEquals(host, MiniAppOrigin.host("com.demo.coffee"))
         assertEquals("https://$host", MiniAppOrigin.of("com.demo.coffee"))
         assertEquals(
