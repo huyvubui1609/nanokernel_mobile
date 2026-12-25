@@ -57,7 +57,7 @@ flowchart TD
 
     subgraph CoreModule[":nanokernel-core"]
         SafeUnpacker["Safe Unpacker (Zip Slip & POSIX 0700 Protected)"]
-        AssetLoader["Virtual Origin Asset Loader\n(https://{label}.nanokernel.internal/)"]
+        AssetLoader["Virtual Origin Asset Loader\n(https://{label}.internal/)"]
         FSM["Lifecycle State Machine\n(Launch -> Show -> Hide -> Terminate)"]
         LRUPool["LRU Container Pool & Memory Watchdog"]
         WebViewSandbox["Hardened Chromium Sandbox\n(DOM Storage Scoped, File Access Prohibited)"]
@@ -131,16 +131,16 @@ graph TD
 
 #### Virtual Origin Addressing Model
 Each Mini-App is mapped to its own origin, a dedicated host under an internal domain managed entirely in-memory:
-$$\text{Origin URL: } \texttt{https://\{label\}.nanokernel.internal/}$$
+$$\text{Origin URL: } \texttt{https://\{label\}.internal/}$$
 
-- Parent domain: `nanokernel.internal` (non-routable; `.internal` is reserved for private use and is not on the Public Suffix List).
+- Parent: the `.internal` TLD itself (non-routable; ICANN reserved it for private use). There is deliberately no shared parent label: Chromium treats an unknown TLD as a registry, so under a parent such as `nanokernel.internal` every app would share one site and a `Domain=nanokernel.internal` cookie would reach all of them. Directly under the TLD, each app is its own site.
 - `label`: the first 32 lowercase hex chars of SHA-256(`appId`), computed only by `MiniAppOrigin.host(appId)` in `:nanokernel-bridge`. Hashing keeps every app a single DNS label: raw appIds may contain dots (which would nest hosts) and uppercase (which hosts fold away).
-- Asset URI example: `https://{label}.nanokernel.internal/index.html` or `https://{label}.nanokernel.internal/assets/app.js`.
+- Asset URI example: `https://{label}.internal/index.html` or `https://{label}.internal/assets/app.js`.
 - Path separation under one shared host is **not** used: paths do not isolate origins, so `localStorage`, IndexedDB and cookies would be shared by every Mini-App.
 
 #### Integration with `WebViewAssetLoader` & `shouldInterceptRequest`
 NanoKernel leverages `androidx.webkit.WebViewAssetLoader` combined with a custom `PathHandler`. When network requests originate from the WebView:
-1. Requests matching `https://{label}.nanokernel.internal/.*` are intercepted by `InternalAppPathHandler` (one `WebViewAssetLoader` per app: `createMiniAppAssetLoader(appId, assetsDir)`).
+1. Requests matching `https://{label}.internal/.*` are intercepted by `InternalAppPathHandler` (one `WebViewAssetLoader` per app: `createMiniAppAssetLoader(appId, assetsDir)`).
 2. The path suffix is resolved relative to the verified private app storage:
    $$\text{Target File: } \texttt{context.filesDir/nanokernel/apps/\{appId\}/\{version\}/assets/\{path\}}$$
 3. If the file exists within the directory boundaries, an input stream is opened and wrapped in a `WebResourceResponse` with correct MIME-types and strict HTTP security headers:
@@ -149,7 +149,7 @@ NanoKernel leverages `androidx.webkit.WebViewAssetLoader` combined with a custom
    - `X-Frame-Options`: `DENY`
    - No `Access-Control-Allow-Origin`: every request is same-origin, and no other app may read these assets.
 4. Any request that resolves outside the app's asset directory is rejected with `HTTP 403 Forbidden`. Requests for another app's host are not handled by this app's loader at all.
-5. Any external network request (`http://` or `https://` outside the app's own origin) must either be blocked or governed by external domain allow-lists declared in `manifest.json`.
+5. Any external network request (`http://` or `https://` outside the app's own origin) is governed by `NanoKernelWebViewClient`: main-frame navigation off the app origin is always refused (`shouldOverrideUrlLoading` and `shouldInterceptRequest`), and off-origin subresources load only over https from a host listed exactly in the manifest `allowedDomains`; everything else, including another app's origin, gets `403`. The page CSP (`connect-src 'self'`) still applies on top.
 
 ```mermaid
 sequenceDiagram
@@ -160,7 +160,7 @@ sequenceDiagram
     participant Handler as InternalAppPathHandler
     participant Disk as Internal App Storage (POSIX 0700)
 
-    WV->>Client: shouldInterceptRequest(url: "https://{label}.nanokernel.internal/main.js")
+    WV->>Client: shouldInterceptRequest(url: "https://{label}.internal/main.js")
     Client->>Loader: shouldInterceptRequest(Uri)
     Loader->>Handler: handle(path: "main.js")
     Handler->>Handler: Validate canonical path within sandbox boundary
@@ -190,8 +190,8 @@ sequenceDiagram
       cacheMode = WebSettings.LOAD_DEFAULT
   }
   ```
-- Android WebView isolates IndexedDB, LocalStorage, Cache Storage and host-only cookies per origin. Because each Mini-App runs on its own `https://{label}.nanokernel.internal` origin, no Mini-App can read another's DOM storage or cookies, even inside one shared WebView data directory.
-- Remaining cookie edge: a page could try `document.cookie = "x=1; Domain=nanokernel.internal"` to plant a cookie visible to sibling apps. Chromium only accepts a `Domain` attribute broader than the host when the host has a known registrable domain, and `.internal` is not on the Public Suffix List, so this should be rejected. This is not yet verified on a device; Phase 4 integration tests must cover it.
+- Android WebView isolates IndexedDB, LocalStorage, Cache Storage and host-only cookies per origin. Because each Mini-App runs on its own `https://{label}.internal` origin, no Mini-App can read another's DOM storage or cookies, even inside one shared WebView data directory.
+- Parent-domain cookie edge (fixed in v0.3.0): v0.2.0 used `https://{label}.nanokernel.internal`, and `CookieIsolationTest` (`:nanokernel-core` instrumented) showed on an API 37 emulator that a `Domain=nanokernel.internal` cookie set by one app reached every sibling. Hosts now sit directly under `.internal`; a `Domain=internal` cookie is rejected as a TLD cookie, and the same test passes.
 
 ---
 
@@ -478,29 +478,38 @@ sequenceDiagram
 
 ### 5.1 Dynamic Permission Broker
 
-Privileged APIs (Camera, Location, Secure Keystore, Biometrics, Contacts) are isolated behind a 3-stage Policy Gate:
+Privileged APIs (Camera, Location, Secure Storage, Biometrics) are isolated behind a 3-stage Policy Gate (`PermissionBroker`, `:nanokernel-security`). The bridge adapter `brokerPermissionGate(broker, CORE_ACTION_SCOPES)` runs it before the handler; actions missing from the action-to-scope map need no scope. The scope catalogue is closed: `scope.camera`, `scope.location`, `scope.biometrics`, `scope.storage.secure`, and `MiniAppManifest` rejects any other scope at install time.
 
 ```mermaid
 flowchart TD
-    InvokeReq["Bridge Action: Device.getLocation"] --> CheckManifest{"1. Manifest Declaration Check\nIs 'scope.location' in app.json?"}
+    InvokeReq["Bridge Action: SecureStorage.getItem"] --> CheckManifest{"1. Manifest Declaration Check\nIs 'scope.storage.secure' in the verified manifest?"}
     
-    CheckManifest -- No --> RejectManifest["Reject: Error -32001\n(Scope Not Declared)"]
-    CheckManifest -- Yes --> CheckCache{"2. Permission Store Check\nCached Grant for (appId, scope)?"}
+    CheckManifest -- No --> RejectManifest["PermissionError.NotDeclared\n-> -32001"]
+    CheckManifest -- Yes --> CheckCache{"2. Consent Store Check\nCached decision for (appId, scope)?"}
     
-    CheckCache -- Granted --> CheckOS{"3. Android OS Permission Check\ncheckSelfPermission() == GRANTED?"}
-    CheckCache -- Denied --> RejectDenied["Reject: Error -32002\n(User Denied Scope)"]
-    CheckCache -- Prompt Required --> ShowConsentSheet["Show Native BottomSheet Consent Prompt"]
+    CheckCache -- GRANTED --> CheckOS{"3. Scope needs an OS permission?\ncheckSelfPermission() == GRANTED?"}
+    CheckCache -- DENIED --> RejectDenied["PermissionError.ConsentDenied\n-> -32002"]
+    CheckCache -- None --> ShowConsentSheet["ConsentPrompter (host bottom sheet)\none prompt per (appId, scope) via Mutex"]
     
     ShowConsentSheet --> UserChoice{User Decision}
-    UserChoice -- Allow --> SaveGrant["Store Grant in Secure Store"] --> CheckOS
-    UserChoice -- Deny --> SaveDeny["Store Deny in Secure Store"] --> RejectDenied
+    UserChoice -- Allow --> SaveGrant["Store GRANTED in nanokernel_consent"] --> CheckOS
+    UserChoice -- Deny --> SaveDeny["Store DENIED in nanokernel_consent"] --> RejectDenied
+    UserChoice -- Dismiss --> RejectDenied
     
-    CheckOS -- Yes --> ExecuteNative["Execute Location Provider"]
-    CheckOS -- No --> RequestOS["Request System OS Permission Activity"]
+    CheckOS -- "No OS permission (null) / Yes" --> ExecuteNative["Run handler"]
+    CheckOS -- No --> RequestOS["OsPermissionRequester (host Activity)"]
     RequestOS --> OSResult{OS Result}
     OSResult -- Approved --> ExecuteNative
-    OSResult -- Rejected --> RejectOS["Reject: Error -32003\n(OS Permission Denied)"]
+    OSResult -- Rejected --> RejectOS["PermissionError.OsPermissionDenied\n-> -32003"]
 ```
+
+- Declared scopes come from a `(appId) -> Set<String>` lookup that `MiniAppEngine` fills from the verified manifest at launch; they are never read from JS.
+- Scope to OS permission: `scope.camera` → `CAMERA`, `scope.location` → `ACCESS_FINE_LOCATION`, `scope.biometrics` and `scope.storage.secure` → none (`USE_BIOMETRIC` is install-time).
+- The consent store is the private `SharedPreferences` file `nanokernel_consent`. Consent is not secret, so it is not encrypted; a rooted device can edit it. A dismissed sheet denies only that request and is not cached. `revokePermission` / `clearCache(appId)` delete entries.
+- `PermissionError` maps to `BridgeError` in exactly one place (`PermissionError.toBridgeError()` in `:nanokernel-bridge`).
+- Known limit: the `@JavascriptInterface` fallback transport cannot see the calling frame, so on old WebViews any frame in the app's WebView can call privileged actions. The broker still checks the bound `appId`; frame-level isolation only exists on the `WebMessageListener` transport.
+
+Shipped privileged action family: `SecureStorage.getItem` / `setItem` / `removeItem` (`scope.storage.secure`). Values are AES-256-GCM encrypted with a non-exportable Android Keystore key per app (alias `nanokernel_secure_{appId}`), the storage key is bound as AAD, and ciphertexts live in `nanokernel_secure_{appId}`. Key and value limits match `Storage.*`. Camera, location and biometrics handlers come later.
 
 ---
 
@@ -520,10 +529,13 @@ stateDiagram-v2
     
     BACKGROUND --> TERMINATING : LRU Memory Eviction / Low RAM Event\n[DOM: onAppTerminate]
     VISIBLE --> TERMINATING : User closes Mini-App\n[DOM: onAppTerminate]
+    LAUNCHING --> TERMINATING : Closed or host destroyed before the entry page finished\n[DOM: onAppTerminate]
     
     TERMINATING --> DESTROYED : WebView Detached & Heap Reclaimed
     DESTROYED --> [*]
 ```
+
+Shipped as the pure function `transition(state, event): NanoResult<MiniAppState, EngineError>` (`io.nanokernel.core.lifecycle`). Any pair not drawn above returns `EngineError.IllegalTransition` and never throws. `Launching → Terminating` was added so a container closed mid-load is still destroyed instead of leaking its WebView. `MiniAppLifecycleObserver(container, scope)` maps host `onResume` → `show()`, `onPause` → `hide()` and `onDestroy` → `terminate()`; calls that are illegal in the current state are ignored.
 
 #### Lifecycle Event Dispatch Mapping
 
@@ -533,6 +545,8 @@ stateDiagram-v2
 | `SHOW` | Mini-App becomes visible in viewport. | `onAppShow` | Resume animations, reconnect WebSockets. |
 | `HIDE` | Host app paused or tab switched. | `onAppHide` | Pause audio/video, pause timers. |
 | `TERMINATE` | User explicitly closes or LRU evicted. | `onAppTerminate` | Commit state to local storage synchronously. |
+
+DOM events reuse the bridge event path, `router.emitEvent(name, data, targetAppId = appId)`, so each event reaches only its own app. On terminate the container emits `onAppTerminate`, keeps the bridge bound for a fixed 200 ms grace (so `Storage.*` calls from the handler can finish), then unbinds, stops loading, detaches and calls `WebView.destroy()`. WebView state is never snapshotted; a Mini-App persists its own state.
 
 ---
 
@@ -547,23 +561,22 @@ class LruContainerPool(
 ```
 
 #### Memory Pressure Eviction Workflow
-When the host application receives `ComponentCallbacks2.onTrimMemory(level)`:
+The engine registers itself as a `ComponentCallbacks2` on the application context and unregisters in `shutdown()`. Android 14+ only delivers `TRIM_MEMORY_UI_HIDDEN` and `TRIM_MEMORY_BACKGROUND`, so the policy keys on those:
 
 ```mermaid
 flowchart TD
-    MemorySignal["Android OS: onTrimMemory(level)"] --> CheckLevel{Memory Level}
+    MemorySignal["Android OS: onTrimMemory(level) / onLowMemory()"] --> CheckLevel{Memory Level}
     
-    CheckLevel -- TRIM_MEMORY_RUNNING_CRITICAL --> CriticalPath[Evict All Inactive Mini-Apps]
-    CheckLevel -- TRIM_MEMORY_RUNNING_LOW --> LowPath[Evict Oldest Background Mini-App]
-    CheckLevel -- TRIM_MEMORY_UI_HIDDEN --> IdlePath[Release Off-screen Graphic Buffers]
+    CheckLevel -- "level >= TRIM_MEMORY_BACKGROUND\nor TRIM_MEMORY_RUNNING_CRITICAL (API < 34)\nor onLowMemory" --> IterateLRU["Every BACKGROUND container, LRU first"]
+    CheckLevel -- "TRIM_MEMORY_UI_HIDDEN / anything else" --> NoOp["No eviction"]
     
-    CriticalPath --> IterateLRU[Iterate LRU cache sorted by lastAccessedTimestamp ascending]
-    LowPath --> PickOldest[Select Head of LRU List where state == BACKGROUND]
-    
-    PickOldest --> EvictInstance["1. Dispatch 'onAppTerminate'\n2. Flush IndexedDB/LocalStorage\n3. webView.destroy()\n4. Remove from Pool"]
-    IterateLRU --> EvictInstance
-    EvictInstance --> GC["System.gc() Hint"]
+    IterateLRU --> EvictInstance["1. Remove from pool\n2. terminate(): onAppTerminate, grace, unbind\n3. webView.destroy()"]
 ```
+
+- `LruContainerPool` is a `LinkedHashMap(accessOrder = true)` touched only on main. `get(appId)` (used by `launchMiniApp`) marks a container most recently used.
+- Launching a new app when the pool is full terminates the least recently used `Background` container first. If none is `Background` (e.g. all `Visible`), `admit` returns `EngineError.PoolFull` and creates nothing; `Visible` containers are never evicted.
+- One viewport: `launchMiniApp` hides any other `Visible` container before showing or creating the target.
+- The 18 MB per-app heap baseline depends on the Chromium renderer, which is shared by all WebViews in one process. It has not been measured on a device.
 
 ---
 
@@ -609,52 +622,55 @@ sealed class BridgeError(val code: Int, val message: String) {
 
 ---
 
-### 6.2 Cryptography & Package Verification (`:nanokernel-security`)
+### 6.2 Cryptography, Package Verification & Permission Broker (`:nanokernel-security`)
 
 ```kotlin
-package io.nanokernel.security
+package io.nanokernel.security.crypto
 
-import io.nanokernel.common.NanoError
-import io.nanokernel.common.NanoResult
-import java.io.File
-import java.io.InputStream
-
-/**
- * Validates Ed25519 asymmetric cryptographic signatures against trusted public keys.
- */
 interface CryptoVerifier {
-    /**
-     * Verifies the Ed25519 signature of the given data.
-     * @param publicKeyBytes 32-byte Ed25519 raw public key
-     * @param data Raw payload bytes (e.g. manifest.json)
-     * @param signatureBytes 64-byte Ed25519 signature
-     */
-    fun verifyEd25519(
-        publicKeyBytes: ByteArray,
-        data: ByteArray,
-        signatureBytes: ByteArray
-    ): NanoResult<Unit, NanoError.Security>
-
-    /**
-     * Computes the SHA-256 digest of an input stream.
-     */
-    fun computeSha256(inputStream: InputStream): ByteArray
-}
-
-/**
- * Manages runtime capability scopes and user consent prompts.
- */
-interface PermissionBroker {
-    fun isPermissionDeclared(appId: String, scope: String): Boolean
-    suspend fun checkOrRequestPermission(
-        appId: String,
-        scope: String,
-        promptReason: String? = null
-    ): NanoResult<Unit, NanoError.Security>
-    fun revokePermission(appId: String, scope: String)
-    fun clearCache(appId: String)
+    /** Ed25519 over the SHA-256 digest of manifest.json. `Success(false)` means a well-formed but wrong signature. */
+    fun verifyEd25519(contentDigest: ByteArray, signature: ByteArray, publicKey: ByteArray): NanoResult<Boolean, SecurityError>
+    fun computeSha256(data: ByteArray): ByteArray
 }
 ```
+
+```kotlin
+package io.nanokernel.security.permission
+
+object PermissionScopes {
+    const val CAMERA = "scope.camera"; const val LOCATION = "scope.location"
+    const val BIOMETRICS = "scope.biometrics"; const val SECURE_STORAGE = "scope.storage.secure"
+    val osPermissions: Map<String, String?>   // scope -> Android runtime permission, null = none
+    val all: Set<String>
+}
+
+sealed class PermissionError {
+    abstract val scope: String
+    data class NotDeclared(override val scope: String) : PermissionError()        // -> -32001
+    data class ConsentDenied(override val scope: String) : PermissionError()      // -> -32002
+    data class OsPermissionDenied(override val scope: String) : PermissionError() // -> -32003
+}
+
+data class ConsentRequest(val appId: String, val scope: String, val reason: String?)
+enum class ConsentDecision { ALLOW, DENY, DISMISS }   // DISMISS denies this request only, never cached
+
+fun interface ConsentPrompter { suspend fun prompt(request: ConsentRequest): ConsentDecision }
+fun interface OsPermissionRequester { suspend fun request(permission: String): Boolean }
+
+class PermissionBroker(
+    context: Context,
+    declaredScopes: (appId: String) -> Set<String>,   // from the verified manifest, supplied by core
+    prompter: ConsentPrompter,
+    osRequester: OsPermissionRequester,
+    io: CoroutineDispatcher = Dispatchers.IO
+) {
+    suspend fun checkOrRequestPermission(appId: String, scope: String, promptReason: String? = null): NanoResult<Unit, PermissionError>
+    suspend fun revokePermission(appId: String, scope: String)
+    suspend fun clearCache(appId: String)
+}
+```
+
+The host app supplies `ConsentPrompter` (the sample's `ComposeConsentPrompter` + `ConsentBottomSheet` in `:app`) and `OsPermissionRequester`. The broker has no Android UI.
 
 ---
 
@@ -692,7 +708,7 @@ interface BridgeRouter {
 
 data class BridgeDispatchers(val compute: CoroutineDispatcher, val io: CoroutineDispatcher, val main: CoroutineDispatcher)
 
-/** Phase 3 PermissionBroker hook; `PermissionGate.AllowAll` until then. */
+/** Runs before every handler. Production wiring is brokerPermissionGate(broker, CORE_ACTION_SCOPES); no allow-all default. */
 fun interface PermissionGate {
     suspend fun check(action: String, context: BridgeContext): BridgeError?
 }
@@ -703,94 +719,93 @@ Shipped implementations:
 | Type | Package | Notes |
 | :--- | :--- | :--- |
 | `JsonRpcRequest` / `JsonRpcResponse` / `JsonRpcError` / `JsonRpcCodec` | `io.nanokernel.bridge.protocol` | `org.json` only; payloads over 1 MB are rejected with `-32600` before parsing. Responses always carry `jsonrpc`, `id`, `result`, `error`, exactly one of the last two non-null. |
-| `ActionRouter(dispatchers, permissionGate)` | `io.nanokernel.bridge.router` | `ConcurrentHashMap<String, BridgeActionHandler>`. |
+| `ActionRouter(dispatchers, permissionGate)` | `io.nanokernel.bridge.router` | `ConcurrentHashMap<String, BridgeActionHandler>`. The gate is required. |
+| `brokerPermissionGate(broker, actionScopes)` | `io.nanokernel.bridge.router` | Adapts `PermissionBroker` to `PermissionGate`; the only `PermissionError` → `BridgeError` mapping. |
 | `BridgeTransport.bind(webView, router, context, bridgeScript)` → `BridgeBinding` | `io.nanokernel.bridge.transport` | `addWebMessageListener` (main frame + exact origin only), `@JavascriptInterface` fallback, `addDocumentStartJavaScript`. `unbind()` cancels the scope and removes the listener and script. |
 | `MiniAppOrigin.of(appId)` / `host(appId)` | `io.nanokernel.bridge.transport` | Single place that derives an app's origin; used by the bridge (allowed origin) and by `:nanokernel-core` (asset loader domain). |
 | `BridgeScript.load(context)` | `io.nanokernel.bridge.transport` | Reads `nanokernel_bridge.js` from the bridge AAR assets. |
-| `registerCoreHandlers(router, appContext, navigationHost)` | `io.nanokernel.bridge.handler` | Registers `Device.*`, `Storage.*`, `Navigation.*` by string literal. `NavigationHost` is a host-supplied `fun interface`. |
+| `registerCoreHandlers(router, appContext, navigationHost, dispatchers, secureKeys)` | `io.nanokernel.bridge.handler` | Registers `Device.*`, `Storage.*`, `SecureStorage.*`, `Navigation.*` by string literal. `NavigationHost` is a host-supplied `fun interface`; `secureKeys` defaults to `AndroidKeystoreKeys`. |
+| `CORE_ACTION_SCOPES` | `io.nanokernel.bridge.handler` | The explicit action → scope map (`SecureStorage.*` → `scope.storage.secure`). |
 
 ---
 
 ### 6.4 Container Engine & Lifecycle Contracts (`:nanokernel-core`)
 
 ```kotlin
-package io.nanokernel.core
+package io.nanokernel.core.lifecycle
 
-import android.view.View
-import io.nanokernel.common.NanoError
-import io.nanokernel.common.NanoResult
-import java.io.File
-
-/**
- * Mini-App runtime states.
- */
 sealed interface MiniAppState {
-    object Uninitialized : MiniAppState
-    object Launching : MiniAppState
-    object Visible : MiniAppState
-    object Background : MiniAppState
-    object Terminating : MiniAppState
-    object Destroyed : MiniAppState
+    data object Uninitialized : MiniAppState
+    data object Launching : MiniAppState
+    data object Visible : MiniAppState
+    data object Background : MiniAppState
+    data object Terminating : MiniAppState
+    data object Destroyed : MiniAppState
 }
 
-/**
- * Manifest representation of an unpacked Mini-App.
- */
-data class MiniAppManifest(
-    val appId: String,
-    val version: String,
-    val versionCode: Int,
-    val name: String,
-    val entry: String,
-    val permissions: List<String>,
-    val allowedDomains: List<String>,
-    val assetDigest: String
-)
+enum class LifecycleEvent { LAUNCH, PAGE_FINISHED, SHOW, HIDE, TERMINATE, RELEASED }
 
-/**
- * Encapsulates an active or backgrounded Mini-App container instance.
- */
+/** §5.2 table; illegal pairs return EngineError.IllegalTransition and never throw. */
+fun transition(state: MiniAppState, event: LifecycleEvent): NanoResult<MiniAppState, EngineError>
+
+class MiniAppLifecycleObserver(container: MiniAppContainer, scope: CoroutineScope) : DefaultLifecycleObserver
+```
+
+```kotlin
+package io.nanokernel.core
+
+/** Install failures wrap PackageInstallError (io.nanokernel.core.pack) instead of duplicating its cases. */
+sealed class EngineError {
+    data class Install(val cause: PackageInstallError) : EngineError()
+    data class NotInstalled(val appId: String) : EngineError()
+    data class NotRunning(val appId: String) : EngineError()
+    data class PoolFull(val maxConcurrentInstances: Int) : EngineError()
+    data class IllegalTransition(val from: MiniAppState, val event: LifecycleEvent) : EngineError()
+}
+
 interface MiniAppContainer {
     val appId: String
     val containerId: String
     val currentState: MiniAppState
     val containerView: View
 
-    suspend fun show()
-    suspend fun hide()
-    suspend fun terminate()
+    suspend fun show(): NanoResult<Unit, EngineError>       // Background -> Visible, DOM onAppShow
+    suspend fun hide(): NanoResult<Unit, EngineError>       // Visible -> Background, DOM onAppHide
+    suspend fun terminate(): NanoResult<Unit, EngineError>  // -> Terminating -> Destroyed, DOM onAppTerminate
 }
 
-/**
- * Central engine orchestrating package installation, asset loading, and containers.
- */
-interface MiniAppEngine {
-    /**
-     * Verifies, extracts, and caches a .nap package archive.
-     */
-    suspend fun installPackage(
-        packageFile: File,
-        trustedPublicKey: ByteArray
-    ): NanoResult<MiniAppManifest, NanoError>
+/** Hardened WebView (hardenWebView + NanoKernelWebViewClient) + BridgeBinding. Construction loads the entry page (Launching). */
+class WebViewMiniAppContainer(
+    context: Context, installed: InstalledPackage, router: BridgeRouter, bridgeScript: String,
+    dispatchers: BridgeDispatchers = BridgeDispatchers.Default, terminateGraceMs: Long = 200
+) : MiniAppContainer
 
-    /**
-     * Launches or restores a Mini-App container instance.
-     */
-    suspend fun launchMiniApp(
-        appId: String
-    ): NanoResult<MiniAppContainer, NanoError>
-
-    /**
-     * Closes and evicts a running Mini-App instance.
-     */
-    suspend fun terminateMiniApp(appId: String): NanoResult<Unit, NanoError>
-
-    /**
-     * Handles system memory pressure signals.
-     */
-    fun onTrimMemory(level: Int)
+class MiniAppEngine(
+    context: Context,
+    consentPrompter: ConsentPrompter,
+    osPermissionRequester: OsPermissionRequester,
+    navigationHost: NavigationHost,
+    maxConcurrentInstances: Int = 3,
+    dispatchers: BridgeDispatchers = BridgeDispatchers.Default
+) : ComponentCallbacks2 {
+    val permissionBroker: PermissionBroker
+    suspend fun installPackage(packageFile: File, trustedPublicKey: ByteArray): NanoResult<MiniAppManifest, EngineError>
+    /** Pooled container (shown if Background) or a new one from the highest installed versionCode. */
+    suspend fun launchMiniApp(appId: String): NanoResult<MiniAppContainer, EngineError>
+    suspend fun terminateMiniApp(appId: String): NanoResult<Unit, EngineError>
+    override fun onTrimMemory(level: Int)
+    suspend fun shutdown()   // unregisters ComponentCallbacks2, destroys every container
 }
 ```
+
+Shipped implementations:
+
+| Type | Package | Notes |
+| :--- | :--- | :--- |
+| `MiniAppManifest.parse` | `io.nanokernel.core.pack` | Rejects unknown scopes (outside `PermissionScopes.all`) as `ManifestInvalid`. |
+| `hardenWebView(webView)` | `io.nanokernel.core.view` | Applies the §3.1 WebSettings. |
+| `NanoKernelWebViewClient(appId, assetLoader, allowedDomains, pageFinished)` | `io.nanokernel.core.view` | Own origin is served only by the asset loader (404 otherwise, never the network). Off-origin main-frame navigation is always refused. Off-origin subresources load only over https from an exact `allowedDomains` host; everything else gets 403. |
+| `LruContainerPool(maxConcurrentInstances = 3)` | `io.nanokernel.core.pool` | `LinkedHashMap(accessOrder = true)`, main thread only. See §5.3. |
 
 ---
 
@@ -860,7 +875,7 @@ gantt
   - [x] Implement `PackageExtractor` with canonical path Zip Slip protection.
   - [x] Enforce POSIX `0700` private storage permissions under `context.filesDir/nanokernel/apps/{appId}/{version}/`.
 - [x] **1.4 Virtual Origin Asset Loader (`:nanokernel-core`):**
-  - [x] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to the per-app origin `https://{label}.nanokernel.internal/` (moved off the shared `https://nanokernel.internal/{appId}/` path scheme after v0.2.0).
+  - [x] Configure `WebViewAssetLoader` with `InternalAppPathHandler` mapped to the per-app origin `https://{label}.internal/` (moved off the shared `https://nanokernel.internal/{appId}/` path scheme after v0.2.0).
   - [x] Implement `shouldInterceptRequest` handler ensuring strict Same-Origin Policy (SOP) isolation and CSP headers (`createMiniAppAssetLoader`; WebViewClient wiring lands with `NanoKernelWebView` in Phase 3).
 - [x] **1.5 Verify-Before-Write Installer (`:nanokernel-core`):** `NapPackageInstaller` verifies signature + `assetDigest` in memory, rejects unexpected/duplicate entries and oversized archives, then stages and renames into `{appId}/{version}/`.
 
@@ -881,16 +896,16 @@ gantt
   - [x] Implement `Navigation.setTitle` and `Navigation.closeApp`.
 
 ### Phase 3: Sandboxing, Permission Broker & Lifecycle State Machine
-- [ ] **3.1 Dynamic Permission Broker (`:nanokernel-security`):**
-  - [ ] Implement `manifest.json` parser extracting declared capability scopes.
-  - [ ] Implement `PermissionBroker` checking declared scope, cached consent, and Android system permissions.
-  - [ ] Create composable Jetpack Compose BottomSheet dialog for host user authorization prompts.
-- [ ] **3.2 Lifecycle Finite State Machine (`:nanokernel-core`):**
-  - [ ] Implement `MiniAppState` state transitions (`Uninitialized` $\to$ `Launching` $\to$ `Visible` $\to$ `Background` $\to$ `Terminating` $\to$ `Destroyed`).
-  - [ ] Bind host Activity lifecycle events (`onResume`, `onPause`, `onDestroy`) to bridge events (`onAppShow`, `onAppHide`, `onAppTerminate`).
-- [ ] **3.3 LRU Memory Watchdog & Eviction (`:nanokernel-core`):**
-  - [ ] Implement `LruContainerPool` with configurable instance ceiling (default: 3).
-  - [ ] Register `ComponentCallbacks2.onTrimMemory` listener to evict backgrounded containers under memory pressure.
+- [x] **3.1 Dynamic Permission Broker (`:nanokernel-security`):**
+  - [x] Implement `manifest.json` parser extracting declared capability scopes (closed scope catalogue; unknown scopes rejected at install).
+  - [x] Implement `PermissionBroker` checking declared scope, cached consent, and Android system permissions (`brokerPermissionGate` wires it into the router; `SecureStorage.*` is the first gated action family).
+  - [x] Create composable Jetpack Compose BottomSheet dialog for host user authorization prompts (`ConsentBottomSheet` + `ComposeConsentPrompter` in `:app`).
+- [x] **3.2 Lifecycle Finite State Machine (`:nanokernel-core`):**
+  - [x] Implement `MiniAppState` state transitions (`Uninitialized` $\to$ `Launching` $\to$ `Visible` $\to$ `Background` $\to$ `Terminating` $\to$ `Destroyed`) as the pure `transition` function, plus `WebViewMiniAppContainer` with `hardenWebView` and the `NanoKernelWebViewClient` navigation lock.
+  - [x] Bind host Activity lifecycle events (`onResume`, `onPause`, `onDestroy`) to bridge events (`onAppShow`, `onAppHide`, `onAppTerminate`) via `MiniAppLifecycleObserver`.
+- [x] **3.3 LRU Memory Watchdog & Eviction (`:nanokernel-core`):**
+  - [x] Implement `LruContainerPool` with configurable instance ceiling (default: 3).
+  - [x] Register `ComponentCallbacks2.onTrimMemory` listener to evict backgrounded containers under memory pressure (`MiniAppEngine`).
 
 ### Phase 4: Developer Tooling, Host App Showcase & Integration Verification
 - [ ] **4.1 Developer CLI Tooling (`tooling/nanopack`):**
