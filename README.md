@@ -1,6 +1,6 @@
 # NanoKernel Mobile
 
-NanoKernel Mobile is a lightweight, sandboxed Mini-App container runtime and secure native bridge for Android super-app developers.
+NanoKernel Mobile is a sandboxed Mini-App container runtime and secure native bridge for Android super-app developers.
 
 [![CI](https://github.com/huyvubui1609/nanokernel_mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/huyvubui1609/nanokernel_mobile/actions/workflows/ci.yml)
 [![Android API](https://img.shields.io/badge/API-26%2B-brightgreen.svg?style=flat)](https://developer.android.com/guide/topics/manifest/uses-sdk-element)
@@ -100,6 +100,6 @@ Open verification items and the last real-device evidence are listed in [`docs/v
 
 ## License
 
-NanoKernel Mobile uses the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires explicit licensing. Noncommercial, educational, and individual research uses remain subject to the license terms.
+NanoKernel Mobile is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires explicit licensing. Noncommercial, educational, and individual research uses remain subject to the license terms.
 
 Full requirements and design details are in [BRD.md](BRD.md) and [SDD.md](SDD.md).
