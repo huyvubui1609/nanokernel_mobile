@@ -7,7 +7,7 @@
 
 ## 1. Project Vision & Core Commandments
 
-**NanoKernel Mobile** (`NANOKERNEL-MOBILE-V1`) is an open-source, non-commercial (PolyForm Noncommercial 1.0.0), ultra-lightweight (< 850 KB), zero-reflection **Mini-App Container Engine & Secure Native Bridge for Android Super-Apps**. It enables any standard Android application to dynamically host, sandbox, execute, and manage decoupled, web-standard micro-frontends (Mini-Apps built with React, Vue, Svelte, or vanilla JS/HTML5) with native-level performance and hardware protection.
+**NanoKernel Mobile** (`NANOKERNEL-MOBILE-V1`) is a source-available, non-commercial (PolyForm Noncommercial 1.0.0), ultra-lightweight (< 850 KB), zero-reflection **Mini-App Container Engine & Secure Native Bridge for Android Super-Apps**. It enables any standard Android application to dynamically host, sandbox, execute, and manage decoupled, web-standard micro-frontends (Mini-Apps built with React, Vue, Svelte, or vanilla JS/HTML5) with native-level performance and hardware protection.
 
 ### ⚠️ Strict Architectural Commandments:
 

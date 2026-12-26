@@ -1,16 +1,16 @@
 # Business Requirements Document (BRD) & Technical Specification
 
 ## Project: NanoKernel Mobile
-**Open-Source Sandboxed Mini-App Container Runtime & Secure Native Bridge Engine for Android Super-Apps**
+**Source-Available Sandboxed Mini-App Container Runtime & Secure Native Bridge Engine for Android Super-Apps**
 
 ---
 
 ### Document Control & Metadata
 - **Project Identifier:** `NANOKERNEL-MOBILE-V1`
 - **Document Version:** 1.0.0
-- **Classification:** Public Open-Source Architectural Blueprint & System Specification
+- **Classification:** Public Source-Available Architectural Blueprint & System Specification
 - **License:** PolyForm Noncommercial License 1.0.0
-- **Target Audience:** Open-Source Community, Super-App Platform Architects, Core Android Engineers, Micro-Frontend Developers, Mobile Security Practitioners
+- **Target Audience:** Source-Available Community, Super-App Platform Architects, Core Android Engineers, Micro-Frontend Developers, Mobile Security Practitioners
 - **Scope:** Native Android Container Engine (`:nanokernel-core`), Secure IPC Native Bridge, Sandboxed Web/JS Execution Runtime, Packaging CLI & Developer Harness
 
 ---
@@ -26,7 +26,7 @@ Modern consumer and enterprise mobile platforms (financial super-apps, digital t
 4. **Proprietary Vendor Lock-In:** Mainstream super-app container frameworks (e.g., WeChat Mini-Program, Finogeeks) are closed-source, commercially restrictive, and bind developers to proprietary cloud distribution services.
 
 ### 1.2 The NanoKernel Vision
-**NanoKernel Mobile** is an open-source, ultra-lightweight, zero-reflection Mini-App Container Engine and Secure Native Bridge for Android. It enables any standard Android application to dynamically host, sandbox, execute, and manage decoupled, web-standard micro-frontends (Mini-Apps built with React, Vue, Svelte, or vanilla JS/HTML5) with native-level performance and hardware protection.
+**NanoKernel Mobile** is a source-available, ultra-lightweight, zero-reflection Mini-App Container Engine and Secure Native Bridge for Android. It enables any standard Android application to dynamically host, sandbox, execute, and manage decoupled, web-standard micro-frontends (Mini-Apps built with React, Vue, Svelte, or vanilla JS/HTML5) with native-level performance and hardware protection.
 
 ```mermaid
 flowchart TD
@@ -70,7 +70,7 @@ flowchart TD
 
 ## 2. Target Beneficiaries & Value Proposition
 
-- **For Open-Source Developers & Students:** A zero-cost, transparent laboratory to master low-level Super-App containerization, IPC message passing, WebView security hardening, and dynamic module loading without proprietary SDKs.
+- **For Source-Available Developers & Students:** A zero-cost, transparent laboratory to master low-level Super-App containerization, IPC message passing, WebView security hardening, and dynamic module loading without proprietary SDKs.
 - **For Enterprise Platform Teams:** An extensible, high-performance foundation to decouple monolithic mobile codebases into modular, independently deployable micro-frontends.
 - **For Independent Mini-App Authors:** The freedom to write standard web technologies (HTML5, Tailwind, React, TypeScript) and run them inside a native mobile host with access to device hardware through a secure, structured bridge.
 

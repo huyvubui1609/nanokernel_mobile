@@ -1,62 +1,105 @@
 # NanoKernel Mobile
-> **Open-Source Sandboxed Mini-App Container Runtime & Secure Native Bridge for Android Super-Apps**
 
-[![Android API](https://img.shields.io/badge/API-26%2B-brightgreen.svg?style=flat)](https://android.com)
+NanoKernel Mobile is a lightweight, sandboxed Mini-App container runtime and secure native bridge for Android super-app developers.
+
+[![CI](https://github.com/huyvubui1609/nanokernel_mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/huyvubui1609/nanokernel_mobile/actions/workflows/ci.yml)
+[![Android API](https://img.shields.io/badge/API-26%2B-brightgreen.svg?style=flat)](https://developer.android.com/guide/topics/manifest/uses-sdk-element)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-blue.svg)](https://kotlinlang.org)
-[![Spec](https://img.shields.io/badge/Spec-W3C%20MiniApp-orange.svg)](https://www.w3.org/TR/mini-app-white-paper/)
-[![Security](https://img.shields.io/badge/Sandbox-Ed25519%20%7C%20Chromium-purple.svg)](https://developer.android.com/privacy-and-security)
-[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-orange.svg)](LICENSE)
 
----
+## Demo
 
-## Overview
-**NanoKernel Mobile** is an ultra-lightweight (< 850 KB), zero-reflection Mini-App Container Engine and Secure Native Bridge for Android. It transforms any standard mobile application into an extensible Super-App, enabling decoupled micro-frontends (React, Vue, Svelte, HTML5) to run dynamically with native-level performance and hardware protection:
+<table>
+  <tr>
+    <td width="33%">
+      <img src="docs/verification/phase4/s24-dark-launcher.png" alt="Dark launcher showing installed Mini-Apps" width="300">
+    </td>
+    <td width="33%">
+      <img src="docs/verification/phase4/s24-consent-sheet-armed.png" alt="Permission consent sheet" width="300">
+    </td>
+    <td width="33%">
+      <img src="docs/verification/phase4/pixel9-dark-ticket.png" alt="Coffee Express ticket in dark theme" width="300">
+    </td>
+  </tr>
+  <tr>
+    <td align="center">Dark launcher</td>
+    <td align="center">Consent sheet</td>
+    <td align="center">Dark Mini-App</td>
+  </tr>
+</table>
 
-1. **Package Lifecycle & Offline Execution (`:nanokernel-core`):** Ed25519 cryptographic package validation for `.nap` (Nano-App Package) archives, zero-network virtual origin asset loading (one origin per Mini-App, `https://{label}.internal/`), and LRU background memory eviction.
-2. **High-Throughput Native Bridge (`:nanokernel-bridge`):** Zero-reflection JSON-RPC 2.0 message broker between Web/JS and Kotlin Coroutines, with native p50 around 2.6 ms and an end-to-end JS p50 budget of < 8 ms.
-3. **Sandboxed Permission Broker (`:nanokernel-security`):** Granular runtime capability gating for Camera, Location, Storage, and Biometric authentication based on declared `manifest.json` scopes.
-4. **Developer Tooling (`tooling/nanopack/`):** Node.js CLI to validate, bundle, and sign Mini-App web assets into production-ready `.nap` bundles.
+Screens and verification results are from [`docs/verification/phase4.md`](docs/verification/phase4.md).
 
-Full business requirements and technical specifications are documented in [BRD.md](BRD.md) and [SDD.md](SDD.md).
+## Highlights
 
----
+- Each Mini-App runs on `https://{label}.internal/`, where `label` is derived from its app ID. Cookie and storage isolation is covered by [`CookieIsolationTest`](nanokernel-core/src/androidTest/kotlin/io/nanokernel/core/CookieIsolationTest.kt).
+- Ed25519-signed `.nap` packages are verified in memory before extraction. Package tests cover signature rejection, Zip Slip paths, and private `0700` extraction directories; the implementation and limits are documented in [`SDD.md`](SDD.md).
+- The native bridge dispatches JSON-RPC 2.0 actions through a pre-registered handler map without reflection. Native work measured a p50 of 2.602 ms and end-to-end JS round trips assert a p50 below 8 ms on the Xiaomi 2412DPC0AG in [`phase4.md`](docs/verification/phase4.md).
+- Permission-sensitive actions pass the manifest declaration check, a host consent sheet, and the Android runtime permission check. Location and secure storage are implemented; see [`SDD.md`](SDD.md) and [`phase4.md`](docs/verification/phase4.md).
+- The container pool holds at most three Mini-Apps and evicts least-recently-used entries under memory pressure through `onTrimMemory`; the pool behavior is specified in [`SDD.md`](SDD.md).
+- Real-device runs cover Android 10, 11, 13, 14, and 16 across five BrowserStack devices, plus a local Xiaomi 2412DPC0AG run on Android 16. The device counts and results are recorded in [`phase4.md`](docs/verification/phase4.md).
 
-## Architecture & Modules
-```
+## Architecture
+
+```text
 nanokernel_mobile/
-├── app/                          # Sample Super-App Host Application
-├── nanokernel-core/              # Package manager, virtual origin loader, lifecycle & LRU pool
-├── nanokernel-bridge/            # Zero-reflection JSON-RPC 2.0 router & async workers
-│   └── src/main/assets/          # nanokernel_bridge.js & nanokernel_bridge.d.ts
-├── nanokernel-security/          # Ed25519 signature validator & dynamic permission broker
+├── app/                          # Host super-app, launcher, consent UI and integration tests
+├── nanokernel-core/              # Package lifecycle, virtual origin loader, lifecycle and LRU pool
+├── nanokernel-bridge/            # JSON-RPC router, transports and bridge JavaScript runtime
+├── nanokernel-security/          # Signature verification, permission broker and secure storage
 ├── samples/
-│   ├── coffee-shop/              # Version 1.0.8, versionCode 108
-│   └── hello/                    # Version 1.0.1
-├── tooling/
-│   └── nanopack/                 # Mini-App bundler & signing CLI (Node.js/TypeScript)
-├── docs/
-│   └── verification/             # Device and benchmark verification
+│   ├── coffee-shop/              # Coffee Express demo Mini-App
+│   └── hello/                    # Hello demo Mini-App
+├── tooling/nanopack/             # Node.js/TypeScript .nap build and signing CLI
+├── docs/verification/            # Device runs, captures and verification records
 ├── gradle/
-│   └── libs.versions.toml        # Gradle Version Catalog
+│   └── libs.versions.toml        # Shared dependency and plugin versions
 ├── BRD.md                        # Business requirements
 └── SDD.md                        # Technical specification
 ```
 
----
-
 ## Quick Start
-Open `nanokernel_mobile` in **Android Studio** (Koala or newer) with JDK 17+ installed.
+
+Windows:
+
 ```powershell
 .\gradlew.bat assembleDebug
+.\gradlew.bat test lint
 ```
 
-The nanopack Node.js/TypeScript CLI requires Node.js 20 or newer:
+macOS or Linux:
+
+```bash
+./gradlew assembleDebug
+./gradlew test lint
+```
+
+The Android modules require JDK 17 and use `compileSdk 35`, `targetSdk 35`, and `minSdk 26`.
+
+Nanopack requires Node.js 20 or newer:
+
 ```powershell
 cd tooling\nanopack
 npm ci
+npm test
 npm run build
 node dist\cli.js --help
 ```
 
+## Status
+
+Milestones `v0.1.0` through `v0.4.1` are complete. The current release package is a debug APK for the sample host and the Coffee Express and Hello Mini-Apps.
+
+Not implemented:
+
+- Camera and biometrics handlers.
+- FR-PKG-04 differential package updates.
+- FR-BRG-03 sensor-specific continuous streams.
+
+Open verification items and the last real-device evidence are listed in [`docs/verification/phase4.md`](docs/verification/phase4.md).
+
 ## License
-NanoKernel Mobile is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires explicit licensing. Noncommercial, educational, and individual research uses are freely permitted under its terms.
+
+NanoKernel Mobile uses the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires explicit licensing. Noncommercial, educational, and individual research uses remain subject to the license terms.
+
+Full requirements and design details are in [BRD.md](BRD.md) and [SDD.md](SDD.md).
