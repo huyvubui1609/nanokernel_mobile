@@ -33,6 +33,7 @@ out/
 *.class
 *.dex
 *.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.aar
 *.apk
 *.aab
@@ -60,6 +61,8 @@ yarn-error.log*
 *.key
 *.keystore
 *.jks
+*.p12
+*.pfx
 key.properties
 secrets.properties
 google-services.json

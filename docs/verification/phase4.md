@@ -134,7 +134,7 @@ The same test records `Debug.MemoryInfo.totalPss` of the host process before and
 
 ## Xiaomi 2412DPC0AG (Android 16 / API 36, local device)
 
-Verified on **2026-12-26** over wireless ADB (`1220x2712`, physical density `520` / `~375dp`, 120 Hz, MediaTek MT6899) against `main` at `0046a86` with the closeout fixes below (`@Before` cleanup in `MemoryBenchmarkTest.kt`, `engines.node >= 20`, and restated `BridgeBenchmarkTest` end-to-end ceiling).
+Verified on **2026-12-26** over wireless ADB (`1220x2712`, physical density `520` / `~375dp`, 120 Hz, MediaTek MT6899) starting from `main` at `32acedb`; the latest full run (`verification-out/reviews/device-run-final.txt`) used `e7c0157`, whose code equals `0046a86` except the reverted one-line title change in `HostScreen.kt` and the since-removed font-scale 2.0 test. Closeout fixes below (font-2.0 origin strip in `HostScreen.kt`, `@Before` cleanup in `MemoryBenchmarkTest.kt`, `engines.node >= 20`, and restated `BridgeBenchmarkTest` end-to-end ceiling).
 
 ### Test results
 
