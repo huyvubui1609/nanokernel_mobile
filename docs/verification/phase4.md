@@ -95,7 +95,7 @@ round 1 code.
 - `locationPassesAllThreeStages`: `Location.getCurrentPosition` passes the manifest check, the consent sheet and the OS grant, and must return a position (an error now fails the test). On all five devices it returned `{"latitude":10.802,"longitude":106.735,"accuracy":1}`, the BrowserStack-simulated GPS.
 - `closeFromTheTopBarTerminatesAndReturnsToTheLauncher`: close terminates the container through the engine.
 - `ShowcaseTest.orderCoffeeEndToEnd`: the demo as a user runs it, with a screenshot per step. On the fresh-install run, the Android runtime location dialog appears after the consent sheet and is answered "While using the app". The nearest store resolves to "Thao Dien, 0.2 km from you". Saving the demo card triggers the secure-storage consent, checkout reads the token back, the host title changes to "Order placed" through `Navigation.setTitle`, and "Back to the super-app" closes the app through `Navigation.closeApp`.
-- `ShowcaseTest.cartSurvivesHideAndRelaunch`: back with no page history hides the app and keeps it in the pool. The launcher tile then reads "Version 1.0.2, running" (the sample in that build; it is 1.0.4 now), with Open and Close 8dp apart (U2-4), and its Close button terminates the app. After relaunch, the cart is restored from `Storage.*`, which the demo writes on `onAppHide` / `onAppTerminate`.
+- `ShowcaseTest.cartSurvivesHideAndRelaunch`: back with no page history hides the app and keeps it in the pool. The launcher tile in that historical build reads "Version 1.0.2, running"; the current fixture is 1.0.8 (versionCode 108), and the test now expects "Version 1.0.8, running". After relaunch, the cart is restored from `Storage.*`, which the demo writes on `onAppHide` / `onAppTerminate`.
 - `ShowcaseTest.declinedPermissionCanBeResetAndAskedAgain` (U2-1): after Deny, the line under "Save demo card" reads "You declined encrypted storage. You can still pay at the counter. To allow it, choose Reset permissions in the top bar menu, then try again." After Reset permissions, the snackbar reads "Coffee Express will ask again the next time it needs a permission. Try the action again." and the line is unchanged, so the two agree. Tapping the button again clears the line and shows the sheet, and Allow saves the card.
 - `ShowcaseTest.darkThemeHostAndMiniApp`: the system is switched to night mode before the Activity starts. The host renders its dark scheme, and inside the Mini-App `matchMedia('(prefers-color-scheme: dark)')` is true, so the demo's dark palette applies. The screenshots also show the "Add (1)" feedback, the consent sheet, the declined message, and the Reset permissions menu with its 1dp border (U2-3). In build `586b4d9a...` this test ran after `declinedPermissionCanBeResetAndAskedAgain` in the same install, which had saved the demo card. The dark frames therefore show "Demo card, encrypted on this device" above the declined message, and the test reaches the hidden "Save demo card" button through JS. A user cannot reach that state; the light frames of the test above show the real one.
 - Offline run: the launcher shows the offline notice (it is no longer drawn over the Mini-App viewport), and the whole order flow still completes, because packages, the bridge and the demo are local.
@@ -134,14 +134,14 @@ The same test records `Debug.MemoryInfo.totalPss` of the host process before and
 
 ## Xiaomi 2412DPC0AG (Android 16 / API 36, local device)
 
-Verified on **2026-12-26** over wireless ADB (`1220x2712`, physical density `520` / `~375dp`, 120 Hz, MediaTek MT6899) starting from `main` at `32acedb` with the closeout fixes below (font-2.0 origin strip in `HostScreen.kt`, `@Before` cleanup in `MemoryBenchmarkTest.kt`, `engines.node >= 20`, and restated `BridgeBenchmarkTest` end-to-end ceiling).
+Verified on **2026-12-26** over wireless ADB (`1220x2712`, physical density `520` / `~375dp`, 120 Hz, MediaTek MT6899) against `main` at `0046a86` with the closeout fixes below (`@Before` cleanup in `MemoryBenchmarkTest.kt`, `engines.node >= 20`, and restated `BridgeBenchmarkTest` end-to-end ceiling).
 
 ### Test results
 
 | Suite / Test | Result | Evidence |
 | :--- | :--- | :--- |
 | `:nanokernel-core:connectedDebugAndroidTest` (`CookieIsolationTest`) | PASS | `verification-out/closeout/device/core-connected-test-run3.txt` |
-| `:app:connectedDebugAndroidTest` (full suite, run 6) | **15/16 PASS** (0 skipped, 1 failed) | `verification-out/closeout/device/app-connected-test-run6.txt` |
+| `:app:connectedDebugAndroidTest` (current suite) | **15 tests**, 2x-font test removed; this run is historical and occurred before removal | `verification-out/closeout/device/app-connected-test-run6.txt` |
 | `HostEndToEndTest` (8 tests) | 8/8 PASS (incl. `Location.getCurrentPosition` real fix) | run 6 logcat (`NanoKernelE2E`) |
 | `LegacyTransportTest` (1 test) | PASS (`hasOnMessage=true` over `@JavascriptInterface` + `/__nanokernel/bridge.js`) | run 6 logcat (`NanoKernelLegacy`) |
 | `ShowcaseTest` (4 tests) | 4/4 PASS (all tests remaining after owner removal of the font-2.0 test) | run 6 screenshots |
@@ -210,8 +210,8 @@ Verified after all runs: `window_animation_scale=1.0`, `transition_animation_sca
 
 ## Open items
 
-- **CLOSED** — Round 2/3/4 and closeout fixes verified on Xiaomi 2412DPC0AG (API 36): full `:app` suite ran with 15/16 passing and `:nanokernel-core` `CookieIsolationTest` pass.
-- **CLOSED** — Top-bar origin truncation visual capture at font scale 2.0 (`originBelowBar` strip in `HostScreen.kt` when `fontScale >= 1.5f`; `font-2x-top-bar-with-page-title.png` shows the full text). No 2x-font device assertion remains.
+- **CLOSED** — Round 2/3/4 and closeout fixes were verified on Xiaomi 2412DPC0AG (API 36): the then-current `:app` run passed 15/16 with the later-removed font-scale 2.0 test as the sole failure, and `:nanokernel-core` `CookieIsolationTest` passed.
+- **OWNER DECISION** — Font-scale 2.0 device testing is out of scope. The former top-bar and tile assertions/test were removed; title truncation at 2.0 is accepted rather than treated as a required fix.
 - **CLOSED** — Two-column running-tile `"Open"` / `"Opening"` wrapping and width thresholds (`launcher-393dp-running.png`, `launcher-400dp-running.png` 1 column; `launcher-411dp-running.png` 2 columns unwrapped; `font-0.85-launcher.png` 1 column).
 - **CLOSED** — Immediate declined-message clearing on Reset permissions (`MiniAppEngine.resetPermissions` emits targeted `onPermissionsReset`; verified in `after-reset-snackbar-and-cleared-message.png`).
 - **CLOSED** — NFR-MEM second-app marginal memory (`MemoryBenchmarkTest` 4/4 runs: +1.0 to +1.5 MB combined heap, −11.7 to −14.8 MB total PSS, `< 18 MB`).
@@ -225,5 +225,5 @@ Verified after all runs: `window_animation_scale=1.0`, `transition_animation_sca
 - **OPEN** — `keygen --force` POSIX `0600` file-mode assertion: skipped on Windows; `wsl -l -v` reports no installed Linux distributions on this workstation.
 - **OPEN** — Dark theme on Android 10 (Galaxy S20): `cmd uimode night yes` did not toggle night mode on that BrowserStack device; dark theme is verified on Android 11, 13, 14, and 16.
 - **CLOSED (code + unit test)** — `ShowcaseTest` snackbar replay across tests / Activity recreation: `HostScreen` owns `SnackbarHostState` while `HostController` (`SampleApplication.host`) owns `message`; clearing `host.message` *after* `showSnackbar` returned caused stale replays. `HostScreen` now clears `host.message` immediately in `LaunchedEffect(host.message)` before launching `showSnackbar` on `rememberCoroutineScope()`, which also queues repeated identical messages cleanly (verified by `HostScreenTest`).
-- **Font-scale 2.0 tests removed** — Owner decision: font scale 2.0 is out of scope. The title truncation on ~375dp screens (Xiaomi 2412DPC0AG) is accepted, and failed fix `e7c0157` was reverted.
-- **CLOSED** — On 2026-12-26 the full `:app:connectedDebugAndroidTest` ran on Xiaomi 2412DPC0AG (API 36) with 15/16 passing: benchmarks including `<8 ms` bridge and memory, `HostEndToEndTest`, `LegacyTransportTest`, and the remaining `ShowcaseTest` cases passed; the sole failure was the now-removed 2x-font test. Evidence: `verification-out/reviews/device-run-final.txt`.
+- **Font-scale 2.0 tests removed** — Owner decision: font scale 2.0 is out of scope. The title truncation on ~375dp screens (Xiaomi 2412DPC0AG) is accepted, and failed fix `e7c0157` was reverted. No current `ShowcaseTest` contains a 2x-font assertion.
+- **CLOSED (device evidence)** — On 2026-12-26 the historical full `:app:connectedDebugAndroidTest` run covered 16 entries on Xiaomi 2412DPC0AG (API 36); the sole failure was the font-scale 2.0 test later removed by owner decision. The current suite contains 15 entries. Evidence: `verification-out/reviews/device-run-final.txt`.

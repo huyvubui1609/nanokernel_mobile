@@ -11,7 +11,7 @@
 - **Classification:** Public Open-Source Architectural Blueprint & System Specification
 - **License:** PolyForm Noncommercial License 1.0.0
 - **Target Audience:** Open-Source Community, Super-App Platform Architects, Core Android Engineers, Micro-Frontend Developers, Mobile Security Practitioners
-- **Scope:** Native Android Container Engine (`:nanokernel:core`), Secure IPC Native Bridge, Sandboxed Web/JS Execution Runtime, Packaging CLI & Developer Harness
+- **Scope:** Native Android Container Engine (`:nanokernel-core`), Secure IPC Native Bridge, Sandboxed Web/JS Execution Runtime, Packaging CLI & Developer Harness
 
 ---
 
@@ -32,7 +32,7 @@ Modern consumer and enterprise mobile platforms (financial super-apps, digital t
 flowchart TD
     subgraph HostApp["Host Super-App (Android Native / Kotlin)"]
         HostUI["Host Navigation Bar & Tab Bar"]
-        Kernel["NanoKernel Engine (:nanokernel:core)"]
+        Kernel["NanoKernel Engine (:nanokernel-core)"]
     end
 
     subgraph DevTooling["Developer Tooling & Distribution (Windows / Web)"]
@@ -98,12 +98,12 @@ The architectural design strictly adheres to official engineering best practices
 - **FR-PKG-01: Cryptographic Package Verification:** The engine must reject any Mini-App package (`.nap`) whose SHA-256 manifest hash fails Ed25519 signature validation against pre-configured public keys before writing any bytes to the filesystem.
 - **FR-PKG-02: Isolated Sandbox Extraction:** Extracted assets (HTML, JS, CSS, images) must be stored strictly within the application's internal private storage (`context.filesDir/nanokernel/apps/{appId}/{version}/`) with restricted POSIX file permissions (`0700`).
 - **FR-PKG-03: Zero-Network Offline Execution:** Once verified and unpacked, the Mini-App must load and execute completely offline without requiring an active network connection, utilizing a custom `WebViewAssetLoader` / `shouldInterceptRequest` handler to serve assets strictly from memory/local storage over a secure per-app virtual origin (`https://{label}.internal/`, `label` = first 32 hex of SHA-256(appId)).
-- **FR-PKG-04: Differential Version Update:** The package manager must compare semver version tags and download only altered asset chunks when upgrading an existing installed Mini-App.
+- **FR-PKG-04: Differential Version Update:** _Not implemented._ The package manager does not currently download altered chunks; package upgrades install the complete `.nap`.
 
 ### 4.2 Subsystem 2: Sandboxed Execution & Dynamic Permission Broker
 - **FR-SEC-01: Secure Virtual Origin Isolation:** Mini-Apps must never be loaded using `file:///` schemes. All traffic must be intercepted and served via a dedicated internal origin per Mini-App (`https://{label}.internal/`), enforcing same-origin policy (SOP) across distinct Mini-App instances so DOM storage and cookies are never shared.
-- **FR-SEC-02: Granular Runtime Permission Broker:** Any Mini-App invocation of privileged native services (e.g., `Device.getLocation`, `Camera.scanQR`, `Storage.setSecureKey`) must pass through a strict Policy Gate:
-  1. The permission must be pre-declared in the Mini-App's `app.json` manifest.
+- **FR-SEC-02: Granular Runtime Permission Broker:** Any Mini-App invocation of privileged native services (e.g., `Location.getCurrentPosition`, `SecureStorage.setItem`) must pass through a strict Policy Gate:
+  1. The permission must be pre-declared in the Mini-App's `manifest.json`.
   2. The Host user must explicitly grant consent via a native Android bottom-sheet prompt.
   3. The permission decision must be cached per-app and revocable by the user at any time.
 - **FR-SEC-03: DOM Storage & Cookie Isolation:** LocalStorage, IndexedDB, and cookies must be scoped exclusively to `{appId}` to prevent cross-mini-app data leakage.
@@ -117,11 +117,11 @@ The architectural design strictly adheres to official engineering best practices
   { "id": "req-1024", "result": { "level": 84, "isCharging": true }, "error": null }
   ```
 - **FR-BRG-02: Sub-5ms Round-Trip Latency:** Native bridge dispatching must eliminate all Java/Kotlin reflection. Method routing must utilize pre-compiled hash maps mapping action strings directly to concrete `BridgeHandler` lambdas.
-- **FR-BRG-03: Bidirectional Streaming Events:** The bridge must support continuous event streaming (e.g., accelerometer telemetry, location tracking, network status changes) via a registered event listener token.
+- **FR-BRG-03: Bidirectional Streaming Events:** Targeted and broadcast native events are implemented through `SharedFlow` and `NanoKernel.on(...)`; sensor-specific continuous streams such as accelerometer or location tracking are not registered yet.
 
 ### 4.4 Subsystem 4: Mini-App Lifecycle & Resource Watchdog
 - **FR-LIF-01: Deterministic Lifecycle Synchronization:** The container must translate Android Activity/Fragment lifecycle events directly into Mini-App DOM/JS events: `onAppLaunch`, `onAppShow`, `onAppHide`, and `onAppTerminate`.
-- **FR-LIF-02: LRU Background Memory Eviction:** The container must manage an in-memory pool of running Mini-App instances. When system memory pressure reaches `TRIM_MEMORY_RUNNING_CRITICAL`, backgrounded (hidden) Mini-Apps must be saved to disk and destroyed in Least-Recently-Used (LRU) order to prevent Host app crash.
+- **FR-LIF-02: LRU Background Memory Eviction:** The container manages an in-memory pool of up to 3 instances. On memory pressure, backgrounded containers are terminated in LRU order; state is not snapshotted to disk, so each Mini-App persists state itself.
 
 ---
 
@@ -191,7 +191,7 @@ sequenceDiagram
     participant Native as Android Native BiometricPrompt
     
     JS->>Bridge: NanoKernel.invoke("Auth.requestBiometrics", { reason: "Confirm 50,000 VND" })
-    Bridge->>Broker: Check Permission ("scope.biometrics") in app.json
+    Bridge->>Broker: Check Permission ("scope.biometrics") in manifest.json
     
     alt Permission Not Declared
         Broker-->>Bridge: PermissionDenied (Unauthorized Scope)
@@ -215,7 +215,7 @@ The entire system is planned to run and validate **100% on the user's available 
    - Hosts the `NanoKernel Super-App Sample`.
    - Tests hardware-accelerated WebView rendering, multi-touch responsiveness, native camera QR scanning, and hardware biometric authentication.
 2. **Windows PC (Development Workstation):**
-   - Runs Android Studio Koala / Ladybug for compiling `:nanokernel:core` and `:app`.
+   - Runs Android Studio Koala / Ladybug for compiling `:nanokernel-core` and `:app`.
    - Runs the `nanopack` Node.js CLI tool to compile a sample React/Tailwind mini-app, sign it with an Ed25519 private key, and produce `sample-app.nap`.
    - Serves local packages over HTTP/LAN using a simple static server (e.g., `npx serve`).
 3. **Web Browser (Chrome / Edge on Windows):**
@@ -226,15 +226,15 @@ The entire system is planned to run and validate **100% on the user's available 
 ## 8. Implementation Milestones & Roadmap
 
 - **Milestone 1 (Sprint 1 - Foundation & Cryptographic Packaging):**
-  - Project scaffolding with Gradle Version Catalogs (`:nanokernel:core`, `:nanokernel:bridge`, `:app`).
+  - Project scaffolding with Gradle Version Catalogs (`:nanokernel-core`, `:nanokernel-bridge`, `:nanokernel-security`, `:app`).
   - Implementation of `.nap` package structure, Zip extraction, and Ed25519 signature validator.
   - Custom `WebViewAssetLoader` serving assets over the per-app origin `https://{label}.internal/`.
 - **Milestone 2 (Sprint 2 - Zero-Reflection Native Bridge Engine):**
   - Android `@JavascriptInterface` protocol handler with JSON-RPC 2.0 framing.
   - Type-safe, non-reflective action router with asynchronous Coroutine dispatching.
-  - Core native service providers: Storage, Device Info, Network Status, and Navigation Control.
+  - Core native service providers: Storage, Device Info, Secure Storage, Location, and Navigation Control.
 - **Milestone 3 (Sprint 3 - Sandboxing, Permission Broker & Lifecycle):**
-  - Manifest parser (`app.json`) and dynamic permission modal bottom sheet.
+  - Manifest parser (`manifest.json`) and dynamic permission modal bottom sheet.
   - Lifecycle state synchronization (`onAppShow`, `onAppHide`, `onAppDestroy`).
   - In-memory LRU pool with memory pressure evictions.
 - **Milestone 4 (Sprint 4 - Developer Tooling & Verification):**

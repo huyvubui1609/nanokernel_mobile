@@ -8,7 +8,7 @@
 ### Document Control & Metadata
 - **System Identifier:** `NANOKERNEL-SDD-V1`
 - **Specification Version:** 1.0.0
-- **Status:** DRAFT - PENDING ARCHITECTURAL APPROVAL
+- **Status:** IMPLEMENTED BASELINE - Verification and open items are tracked in `docs/verification/phase4.md`
 - **Author:** Principal Mobile Platform Architect (Super-App & Container Runtime Systems)
 - **Target Platform:** Android SDK API 26 (Android 8.0 Oreo) through API 35+ (Android 15)
 - **Companion Document:** [Business Requirements Document (BRD.md)](BRD.md)
@@ -112,7 +112,7 @@ graph TD
 
 | Module | Namespace | Role & Scope | External Dependencies |
 | :--- | :--- | :--- | :--- |
-| `:nanokernel-security` | `io.nanokernel.security` | Cryptographic primitives (Ed25519 verification via BouncyCastle/Tink or native Java Security), Zip Slip mitigation, Android permissions mapping, user consent state store. | `androidx.security:security-crypto`, `kotlinx-coroutines-core` |
+| `:nanokernel-security` | `io.nanokernel.security` | Cryptographic primitives (Ed25519 verification via BouncyCastle), Zip Slip mitigation, Android permissions mapping, user consent state store. | `androidx.security:security-crypto`, `kotlinx-coroutines-core` |
 | `:nanokernel-bridge` | `io.nanokernel.bridge` | JSON-RPC 2.0 protocol (`org.json`), `addWebMessageListener` / `@JavascriptInterface` transport, zero-reflection pre-compiled handler map, async Coroutine dispatchers, core handlers. Ships the JS runtime at `src/main/assets/nanokernel_bridge.js` (+ `.d.ts`). | `:nanokernel-security` (`NanoResult`), `androidx.webkit:webkit`, `kotlinx-coroutines-core`, `kotlinx-coroutines-android` |
 | `:nanokernel-core` | `io.nanokernel.core` | WebView hardening, `WebViewAssetLoader` / `shouldInterceptRequest` virtual origin handler, `.nap` package extraction, Mini-App lifecycle FSM, and LRU memory pool. | `:nanokernel-security`, `:nanokernel-bridge`, `androidx.webkit:webkit` |
 | `:app` | `io.nanokernel.sample` | Host super-app shell, bottom-sheet permission UI, sample Mini-App showcase (Coffee Ordering App), end-to-end integration test harness. | `:nanokernel-core`, Jetpack Compose BOM, Material3 |
@@ -214,8 +214,8 @@ package.nap (Zip Archive)
 ```json
 {
   "appId": "com.nanokernel.coffeeshop",
-  "version": "1.0.4",
-  "versionCode": 104,
+  "version": "1.0.8",
+  "versionCode": 108,
   "name": "Coffee Express",
   "entry": "index.html",
   "minKernelVersion": "1.0.0",
@@ -319,16 +319,14 @@ NanoKernel replaces arbitrary JavaScript string evaluation with deterministic JS
 }
 ```
 
-**4. Native $\to$ Mini-App Asynchronous Event Push:**
+**4. Native $\to$ Mini-App Targeted/Broadcast Event Push:**
 ```json
 {
   "jsonrpc": "2.0",
-  "event": "Network.statusChanged",
+  "event": "onAppHide",
   "data": {
-    "isConnected": true,
-    "type": "WIFI"
-  },
-  "subscriptionId": "sub-1004"
+    "reason": "background"
+  }
 }
 ```
 
@@ -513,7 +511,7 @@ flowchart TD
 - The host prompt contract (sample `ComposeConsentPrompter`): each prompt carries its own answer and gets its own sheet state (`key(prompt)`), so an answer can only complete the request it was shown for and a queued prompt never inherits the previous sheet. Allow and Deny stay disabled until the sheet is fully expanded and 500 ms have passed (`CONSENT_ARM_DELAY_MS`): the Mini-App picks the moment the sheet opens, so without the delay it could slide the sheet under a tap aimed at its page. Dismissing works at once, because it grants nothing and is not remembered. The sheet says that Allow / Deny is remembered, and the Mini-App top-bar menu has "Reset permissions", which calls `MiniAppEngine.resetPermissions(appId)` (clearing the cache and emitting the targeted `onPermissionsReset` event to that app only).
 - Known limit: the `@JavascriptInterface` fallback transport cannot see the calling frame, so on old WebViews any frame in the app's WebView can call privileged actions. The broker still checks the bound `appId`; frame-level isolation only exists on the `WebMessageListener` transport.
 
-Shipped privileged action family: `SecureStorage.getItem` / `setItem` / `removeItem` (`scope.storage.secure`). Values are AES-256-GCM encrypted with a non-exportable Android Keystore key per app (alias `nanokernel_secure_{appId}`), the storage key is bound as AAD, and ciphertexts live in `nanokernel_secure_{appId}`. Key and value limits match `Storage.*`. Camera, location and biometrics handlers come later.
+Shipped privileged action families: `Location.getCurrentPosition` (`scope.location`) and `SecureStorage.getItem` / `setItem` / `removeItem` (`scope.storage.secure`). Secure storage values are AES-256-GCM encrypted with a non-exportable Android Keystore key per app (alias `nanokernel_secure_{appId}`), the storage key is bound as AAD, and ciphertexts live in `nanokernel_secure_{appId}`. Camera and biometrics handlers are not yet implemented.
 
 ---
 

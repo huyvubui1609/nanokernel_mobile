@@ -36,7 +36,7 @@
    - Return payloads must dispatch back into WebView via `evaluateJavascript` strictly on `Dispatchers.Main`.
 6. **3-Stage Granular Permission Broker (FR-SEC-02):**
    - Privileged hardware capabilities (Camera, Location, Biometrics, Secure Storage) must pass through:
-     1. Pre-declaration check in Mini-App `manifest.json` (`app.json`).
+     1. Pre-declaration check in Mini-App `manifest.json`.
      2. Host user explicit consent via native bottom-sheet prompt.
      3. Android OS runtime permission check (`checkSelfPermission`).
 
@@ -111,6 +111,9 @@ nanokernel_mobile/
 │   │   ├── transport/            # WebMessageListener / JavascriptInterface transport, MiniAppOrigin
 │   │   └── handler/              # Core Handlers (Device, Storage, Navigation)
 │   └── src/main/assets/          # nanokernel_bridge.js client runtime + .d.ts (single source of truth)
+├── samples/                      # Source and dist assets for demo Mini-Apps
+│   ├── coffee-shop/              # Coffee Mini-App 1.0.8
+│   └── hello/                    # Hello Mini-App 1.0.1
 ├── nanokernel-security/          # Cryptographic Primitives & Permission Broker
 │   └── src/main/kotlin/io/nanokernel/security/
 │       ├── crypto/               # Ed25519 Signature Verifier & SHA-256 Digest Calculator
@@ -119,6 +122,8 @@ nanokernel_mobile/
 │   └── nanopack/                 # Mini-App Bundler & Ed25519 Signer CLI (Node.js / TypeScript)
 │       ├── src/                  # CLI Commands (init, build, sign, pack)
 │       └── package.json          # Node Tooling Manifest (@noble/ed25519, archiver, commander)
+├── docs/
+│   └── verification/phase4.md    # Real-device verification record
 ├── gradle/
 │   └── libs.versions.toml        # Gradle Centralized Version Catalog
 ├── build.gradle.kts              # Root Multi-Project Gradle Configuration
