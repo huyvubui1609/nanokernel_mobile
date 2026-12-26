@@ -72,4 +72,17 @@ class ComposeConsentPrompterTest {
         prompter.pending!!.decide(ConsentDecision.DENY)
         assertEquals(ConsentDecision.DENY, second.await())
     }
+
+    @Test
+    fun `dismiss answers only the matching app prompt with DISMISS`() = runTest {
+        val deferred = async { prompter.prompt(ConsentRequest("app.a", "scope.location", null)) }
+        runCurrent()
+
+        prompter.dismiss("app.b")
+        assertFalse(deferred.isCompleted)
+
+        prompter.dismiss("app.a")
+        assertEquals(ConsentDecision.DISMISS, deferred.await())
+        assertNull(prompter.pending)
+    }
 }

@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -52,6 +54,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,19 +79,23 @@ import io.nanokernel.core.pack.MiniAppManifest
 import io.nanokernel.sample.HostController
 import io.nanokernel.sample.R
 import io.nanokernel.sample.RejectedPackage
+import io.nanokernel.security.permission.ConsentDecision
+import kotlinx.coroutines.launch
 
 @Composable
 fun HostScreen(host: HostController) {
     val snackbar = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
     LaunchedEffect(host.message) {
         val text = host.message ?: return@LaunchedEffect
-        snackbar.showSnackbar(text)
         host.message = null
+        snackbarScope.launch { snackbar.showSnackbar(text) }
     }
     val foreground = host.foreground
     Scaffold(
         topBar = { if (foreground == null) LauncherTopBar() else MiniAppTopBar(host, foreground) },
-        snackbarHost = { SnackbarHost(snackbar) }
+        snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = WindowInsets.safeDrawing
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (foreground == null) {
@@ -101,7 +108,15 @@ fun HostScreen(host: HostController) {
             }
         }
     }
-    ConsentPromptHost(host.prompter)
+    val pendingPrompt = host.prompter.pending
+    LaunchedEffect(foreground?.appId, pendingPrompt) {
+        if (pendingPrompt != null && pendingPrompt.request.appId != foreground?.appId) {
+            pendingPrompt.decide(ConsentDecision.DISMISS)
+        }
+    }
+    if (pendingPrompt != null && pendingPrompt.request.appId == foreground?.appId) {
+        ConsentPromptHost(host.prompter)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -129,9 +144,12 @@ private fun MiniAppTopBar(host: HostController, container: MiniAppContainer) {
     // At large font scales the middle title slot between the 48dp icon buttons is too narrow for the origin line,
     // so move it to a full-width strip directly under the bar where it never truncates.
     val originBelowBar = density.fontScale >= 1.5f
+    val titleMaxLines = if (originBelowBar) 2 else 1
+    var titleLines by remember(title, originBelowBar) { mutableIntStateOf(1) }
     val typography = MaterialTheme.typography
     val titleHeight = with(density) {
-        typography.titleLarge.lineHeight.toDp() + if (originBelowBar) 0.dp else typography.labelSmall.lineHeight.toDp() * originLines
+        typography.titleLarge.lineHeight.toDp() * titleLines +
+            if (originBelowBar) 0.dp else typography.labelSmall.lineHeight.toDp() * originLines
     }
     Column {
         TopAppBar(
@@ -143,7 +161,12 @@ private fun MiniAppTopBar(host: HostController, container: MiniAppContainer) {
             },
             title = {
                 Column {
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        title,
+                        maxLines = titleMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { titleLines = it.lineCount.coerceIn(1, titleMaxLines) }
+                    )
                     if (!originBelowBar) {
                         OriginIndicator(originText, originLabel) { originLines = it.coerceIn(1, 2) }
                     }
@@ -181,22 +204,23 @@ private fun MiniAppTopBar(host: HostController, container: MiniAppContainer) {
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                OriginIndicator(originText, originLabel) {}
+                OriginIndicator(originText, originLabel, scaled = true) {}
             }
         }
     }
 }
 
 @Composable
-private fun OriginIndicator(originText: String, originLabel: String, onLines: (Int) -> Unit) {
+private fun OriginIndicator(originText: String, originLabel: String, scaled: Boolean = false, onLines: (Int) -> Unit) {
+    val iconSize = if (scaled) 12.dp * LocalDensity.current.fontScale.coerceAtMost(1.5f) else 12.dp
     Row(
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = if (scaled) Alignment.Top else Alignment.CenterVertically,
         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = originLabel }
     ) {
         Icon(
             Icons.Filled.Lock,
             contentDescription = null,
-            modifier = Modifier.size(12.dp),
+            modifier = Modifier.padding(top = if (scaled) 2.dp else 0.dp).size(iconSize),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.width(4.dp))

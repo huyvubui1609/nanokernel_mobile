@@ -171,6 +171,11 @@ test('init, build, sign and pack produce the installer layout', async () => {
     writeFileSync(join(project, 'dist', 'app.js'), 'tampered()');
     await assert.rejects(pack(project, join(dir, 'stale.nap'), publicKey), /assetDigest mismatch/);
     assert.ok(!existsSync(join(dir, 'stale.nap')));
+
+    // P-3: an unwritable output path (such as an existing directory) rejects cleanly instead of crashing on stream error.
+    build(project);
+    sign(project, seed);
+    await assert.rejects(pack(project, dir, publicKey));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -182,21 +187,45 @@ test('sign rejects a manifest the engine would reject', () => {
     const project = join(dir, 'bad');
     init(project, 'com.example.bad', 'Bad');
     const m = readManifest(project);
-    writeFileSync(join(project, 'manifest.json'), JSON.stringify({ ...m, permissions: ['scope.everything'] }));
     build(project);
     keygen(join(dir, 'k.pem'), join(dir, 'k.pub'));
     const seed = readPrivateKeyPem(readFileSync(join(dir, 'k.pem'), 'utf8'));
-    assert.throws(() => sign(project, seed), /unknown permission scope/);
+
+    for (const bad of ['scope.everything', '']) {
+      writeFileSync(join(project, 'manifest.json'), JSON.stringify({ ...m, permissions: [bad] }));
+      assert.throws(() => sign(project, seed), /unknown permission scope/, JSON.stringify(bad));
+    }
 
     // The engine drops these hosts from CSP connect-src (InternalAppPathHandler.HOST), so signing them would hide the failure.
-    const withDomains = (allowedDomains: string[]) =>
+    const withDomains = (allowedDomains: unknown[]) =>
       writeFileSync(join(project, 'manifest.json'), JSON.stringify({ ...m, network: { allowedDomains } }));
-    for (const host of ['api.example.com.', '-api.example.com', 'a..b', 'https://api.example.com']) {
+    for (const host of ['api.example.com.', '-api.example.com', 'a..b', 'https://api.example.com', '', null, 0, false]) {
       withDomains([host]);
-      assert.throws(() => sign(project, seed), /allowedDomains must be bare host names/, host);
+      assert.throws(() => sign(project, seed), /allowedDomains must be bare host names/, JSON.stringify(host));
+    }
+    // SEC-03: newlines in entry break assetDigest line framing.
+    for (const entry of ['index.html\nevil', 'index.html\revil', '../escape.html']) {
+      writeFileSync(join(project, 'manifest.json'), JSON.stringify({ ...m, entry }));
+      assert.throws(() => sign(project, seed), /invalid entry/, JSON.stringify(entry));
     }
     withDomains(['API.Example.com', 'cdn-1.example.co']);
     assert.match(sign(project, seed), /^[0-9a-f]{64}$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('build rejects entry path traversal outside dist', () => {
+  const dir = tempDir();
+  try {
+    const project = join(dir, 'trav');
+    init(project, 'com.example.trav', 'Trav');
+    const outside = join(dir, 'escape.html');
+    writeFileSync(outside, '<html>outside</html>');
+    const m = readManifest(project);
+    writeFileSync(join(project, 'manifest.json'), JSON.stringify({ ...m, entry: '../../escape.html' }));
+    assert.throws(() => build(project), /invalid entry/);
+    assert.equal(readFileSync(outside, 'utf8'), '<html>outside</html>');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -85,10 +85,14 @@ class MiniAppEngine(
      * nor raise a consent prompt over another app. Actions without a scope are not affected.
      */
     internal val permissionGate = PermissionGate { action, context ->
-        if (action in CORE_ACTION_SCOPES && !isForeground(context)) {
+        if (action !in CORE_ACTION_SCOPES) {
+            brokerGate.check(action, context)
+        } else if (!isForeground(context)) {
             BridgeError.TargetUnavailable("app not visible")
         } else {
+            // Re-check after suspending on consent or OS dialogs: the app may have been hidden while waiting.
             brokerGate.check(action, context)
+                ?: if (!isForeground(context)) BridgeError.TargetUnavailable("app not visible") else null
         }
     }
     internal val router = ActionRouter(dispatchers, permissionGate)

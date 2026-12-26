@@ -116,6 +116,13 @@ class NapPackageInstallerTest {
     }
 
     @Test
+    fun `isSafeRelativePath rejects newlines so assetDigest framing cannot be spoofed`() {
+        assertFalse(MiniAppManifest.isSafeRelativePath("a\nb"))
+        assertFalse(MiniAppManifest.isSafeRelativePath("a\rb"))
+        assertTrue(MiniAppManifest.isSafeRelativePath("assets/index.html"))
+    }
+
+    @Test
     fun `rejects signed manifest with an unknown permission scope`() {
         val result = installer.install(buildPackage(permissions = "\"scope.location\",\"scope.contacts\""), publicKey)
 

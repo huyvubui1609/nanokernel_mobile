@@ -1,12 +1,12 @@
 {
   "appId": "com.nanokernel.hello",
-  "version": "1.0.0",
-  "versionCode": 1,
+  "version": "1.0.1",
+  "versionCode": 2,
   "name": "Hello Mini-App",
   "entry": "index.html",
   "permissions": [],
   "network": {
     "allowedDomains": []
   },
-  "assetDigest": "4f8a207da207ad8f9de6a62ffde8959a74cb9cfcdc92966adabc9da9b4f7c73a"
+  "assetDigest": "1adb92ab112943c19336cdd302f30d5b959ef3f94fb9d0f41d32d1e741777e74"
 }

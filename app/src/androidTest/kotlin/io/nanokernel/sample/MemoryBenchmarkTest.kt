@@ -115,13 +115,13 @@ class MemoryBenchmarkTest {
         Thread.sleep(SETTLE_WAIT_MS)
     }
 
-    private fun readSnapshot(): Pair<MemSnapshot, Debug.MemoryInfo> {
+    private fun readSnapshot(): MemSnapshot {
         val info = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
         val rt = Runtime.getRuntime()
         val javaHeapKb = (rt.totalMemory() - rt.freeMemory()) / 1024L
         val nativeHeapKb = Debug.getNativeHeapAllocatedSize() / 1024L
         val stats = info.memoryStats.mapValues { (_, v) -> v.toLongOrNull() ?: 0L }
-        return MemSnapshot(info.totalPss, javaHeapKb, nativeHeapKb, emptyList(), stats) to info
+        return MemSnapshot(info.totalPss, javaHeapKb, nativeHeapKb, emptyList(), stats)
     }
 
     private fun settledSnapshot(label: String): MemSnapshot {
@@ -129,7 +129,7 @@ class MemoryBenchmarkTest {
         var prevPss = -1
         for (round in 1..MAX_SETTLE_ROUNDS) {
             gcAndSettle()
-            val (snap, _) = readSnapshot()
+            val snap = readSnapshot()
             Log.i(TAG, "SETTLE $label round=$round pssKb=${snap.pssKb} javaKb=${snap.javaHeapKb} nativeKb=${snap.nativeHeapKb}")
             val diff = kotlin.math.abs(snap.pssKb - prevPss)
             val threshold = maxOf(1024, (snap.pssKb * 0.01).toInt())
@@ -141,7 +141,7 @@ class MemoryBenchmarkTest {
         val samples = mutableListOf<MemSnapshot>()
         repeat(SAMPLE_COUNT) {
             if (it > 0) Thread.sleep(500)
-            samples += readSnapshot().first
+            samples += readSnapshot()
         }
         val pssSorted = samples.map { it.pssKb }.sorted()
         val javaSorted = samples.map { it.javaHeapKb }.sorted()

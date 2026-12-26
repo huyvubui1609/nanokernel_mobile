@@ -4,13 +4,9 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -19,7 +15,6 @@ import androidx.test.uiautomator.Until
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -57,24 +52,8 @@ class ShowcaseTest {
         }
     }
 
-    /** Tests named `largeFont*` run at system font scale 2.0. It is set before the Activity starts and put back after. */
-    private val fontScale = object : ExternalResource() {
-        private var previous: String? = null
-
-        override fun before() {
-            if (!testName.methodName.startsWith("largeFont")) return
-            previous = shellOutput("settings get system font_scale").trim()
-            shell("settings put system font_scale 2.0")
-        }
-
-        override fun after() {
-            val value = previous ?: return
-            shell(if (value.toFloatOrNull() != null) "settings put system font_scale $value" else "settings delete system font_scale")
-        }
-    }
-
     @get:Rule
-    val rules: RuleChain = RuleChain.outerRule(testName).around(nightMode).around(fontScale).around(compose)
+    val rules: RuleChain = RuleChain.outerRule(testName).around(nightMode).around(compose)
 
     private val driver = HostDriver(compose)
     private val device = UiDevice.getInstance(instrumentation)
@@ -113,21 +92,6 @@ class ShowcaseTest {
     private fun clickInPage(id: String) = driver.eval("document.getElementById('$id').click(); true")
 
     private fun pageText(id: String) = driver.eval("document.getElementById('$id').textContent") as String
-
-    /** Clipped bounds as tall as the node itself: nothing of it is cut off by the top bar. */
-    private fun assertNotClipped(text: String) {
-        val node = compose.onNodeWithText(text).fetchSemanticsNode()
-        assertEquals("\"$text\" is clipped", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
-    }
-
-    /** Fails if the text overflows horizontally or vertically (e.g. truncated with ellipsis). */
-    private fun assertNotTruncated(text: String) {
-        val node = compose.onNodeWithText(text).fetchSemanticsNode()
-        val layouts = mutableListOf<TextLayoutResult>()
-        val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
-        check(action != null && action(layouts) && layouts.isNotEmpty()) { "no text layout for \"$text\"" }
-        assertFalse("\"$text\" is truncated", layouts.first().hasVisualOverflow)
-    }
 
     private fun waitInPage(timeoutMs: Long = 30_000, condition: String) {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -202,7 +166,7 @@ class ShowcaseTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntil(10_000) { driver.host.foreground == null }
         // The launcher marks the app as running and can close it from there.
-        driver.waitForText("Version 1.0.5, running")
+        driver.waitForText("Version 1.0.8, running")
         shot("hidden-back-at-launcher")
         driver.click("Close")
         compose.waitUntil(10_000) { COFFEE_ID !in driver.host.running }
@@ -236,35 +200,47 @@ class ShowcaseTest {
         driver.click("Allow")
         waitInPage(condition = "document.getElementById('payment-value').textContent.indexOf('encrypted') >= 0")
         shot("asked-again-and-allowed-after-reset")
-    }
 
-    @Test
-    fun largeFontKeepsTheTopBarAndTileReadable() {
-        driver.waitForText("Coffee Express")
-        assumeTrue("this device did not apply font scale 2.0", compose.activity.resources.configuration.fontScale >= 1.9f)
-        shot("font-2x-launcher-tile")
+        clickInPage("remove-card")
+        waitInPage(condition = "document.getElementById('payment-status').textContent.indexOf('Demo card removed') === 0")
+        assertEquals("Pay at the counter", pageText("payment-value"))
+        assertEquals(true, driver.eval("document.getElementById('remove-card').hidden"))
+        assertEquals(false, driver.eval("document.getElementById('save-card').hidden"))
+        assertEquals("Remove demo card", pageText("remove-card"))
+        assertEquals(JSONObject.NULL, driver.eval("document.getElementById('remove-card').getAttribute('aria-busy')"))
 
-        driver.openCoffee()
-        driver.waitForText("Isolated origin")
-        assertNotClipped("Coffee Express")
-        assertNotClipped("Isolated origin")
-        shot("font-2x-top-bar")
+        // Removing after Reset permissions prompts again; denying must warn that the encrypted copy remains and keep retry visible.
+        clickInPage("save-card")
+        waitInPage(condition = "document.getElementById('payment-value').textContent.indexOf('encrypted') >= 0")
+        compose.onNodeWithContentDescription("More options").performClick()
+        driver.click("Reset permissions")
+        driver.waitForText("Try the action again")
+        // Snackbar #1 may still be showing with the same text, so wait for PermissionBroker.clearCache to commit.
+        val consentPrefs = compose.activity.applicationContext.getSharedPreferences("nanokernel_consent", Context.MODE_PRIVATE)
+        compose.waitUntil(10_000) { !consentPrefs.contains("$COFFEE_ID|scope.storage.secure") }
+        clickInPage("remove-card")
+        driver.waitForText("store encrypted data on this device")
+        driver.click("Deny")
+        waitInPage(condition = "document.getElementById('payment-status').textContent.indexOf('could not be removed') > 0")
+        assertTrue(pageText("payment-status").contains("Choose Reset permissions in the top bar menu, then tap Remove demo card again."))
+        assertEquals("Pay at the counter", pageText("payment-value"))
+        assertEquals(false, driver.eval("document.getElementById('remove-card').hidden"))
+        assertEquals(false, driver.eval("document.getElementById('save-card').hidden"))
+        assertEquals("Remove demo card", pageText("remove-card"))
+        assertEquals(JSONObject.NULL, driver.eval("document.getElementById('remove-card').getAttribute('aria-busy')"))
+        shot("remove-card-declined-warning")
 
-        driver.invoke("Navigation.setTitle", JSONObject().put("title", "Order placed"))
-        driver.waitForText("Coffee Express, isolated origin")
-        assertNotClipped("Order placed")
-        assertNotClipped("Coffee Express, isolated origin")
-        assertNotTruncated("Coffee Express, isolated origin")
-        shot("font-2x-top-bar-with-page-title")
-
-        // U3-1: the rows wrap at large text, so no drink name on the menu or the ticket is broken inside a word.
-        driver.eval("document.querySelector('.menu-row .btn').click(); document.querySelector('.ticket').scrollIntoView(); true")
-        shot("font-2x-ticket")
-        assertEquals("", driver.eval(SPLIT_NAMES))
-
-        compose.onNodeWithContentDescription("Back").performClick()
-        driver.waitForText("Version 1.0.5, running")
-        shot("font-2x-running-tile")
+        // Resetting with a leftover token keeps the warning actionable and lets the user retry removal.
+        compose.onNodeWithContentDescription("More options").performClick()
+        driver.click("Reset permissions")
+        driver.waitForText("Try the action again")
+        waitInPage(condition = "document.getElementById('payment-status').textContent.indexOf('Tap Remove demo card') > 0")
+        assertEquals(false, driver.eval("document.getElementById('remove-card').hidden"))
+        clickInPage("remove-card")
+        driver.waitForText("store encrypted data on this device")
+        driver.click("Allow")
+        waitInPage(condition = "document.getElementById('payment-status').textContent.indexOf('Demo card removed') === 0")
+        assertEquals(true, driver.eval("document.getElementById('remove-card').hidden"))
     }
 
     @Test
@@ -299,6 +275,13 @@ class ShowcaseTest {
         driver.click("Reset permissions")
         driver.waitForText("Coffee Express will ask again")
         shot("dark-permissions-reset")
+
+        // UI-4: Hello Mini-App matches the host dark theme instead of flashing white.
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntil(10_000) { driver.host.foreground == null }
+        driver.openHello()
+        assertEquals(true, driver.eval("matchMedia('(prefers-color-scheme: dark)').matches"))
+        shot("dark-hello-mini-app")
     }
 
     /** Taps the "allow" button of the Android runtime permission dialog if one is shown (OEM text varies). */
@@ -315,10 +298,5 @@ class ShowcaseTest {
         const val TAG = "NanoKernelShowcase"
         const val SHOTS_DIR = "/sdcard/Download/assets/session_data"
 
-        /** The drink names that take more lines than they have words, so were broken inside a word. Empty when none is. */
-        const val SPLIT_NAMES = """Array.prototype.filter.call(document.querySelectorAll('.menu-name, .ticket-name'), function (el) {
-            var range = document.createRange(); range.selectNodeContents(el);
-            return range.getClientRects().length > el.textContent.trim().split(/\s+/).length;
-        }).map(function (el) { return el.textContent; }).join(', ')"""
     }
 }

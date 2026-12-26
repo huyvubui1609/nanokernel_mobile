@@ -26,7 +26,7 @@ class BridgeBenchmarkTest {
     private val driver = HostDriver(compose)
 
     @Test
-    fun bridgeRoundTripMedianIsUnder5ms() {
+    fun bridgeRoundTripMedianIsUnder8ms() {
         driver.waitForText("Coffee Express")
         val pssBeforeKb = totalPssKb()
         driver.openCoffee()

@@ -19,7 +19,7 @@
   var CARD_KEY = 'paymentToken';
   var MAX_QTY = 9;
 
-  var state = { cart: {}, storeId: '', cardSaved: false };
+  var state = { cart: {}, storeId: '', cardSaved: false, cardTokenLeftover: false };
   var addButtons = {};
   var money = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
   var $ = function (id) { return document.getElementById(id); };
@@ -203,7 +203,8 @@
   function locate() {
     var button = $('locate');
     button.disabled = true;
-    button.textContent = 'Locating...';
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Locating\u2026';
     setStatus('pickup-status', '');
     call('Location.getCurrentPosition').then(function (pos) {
       var best = null;
@@ -216,6 +217,7 @@
       setStatus('pickup-status', explain(err, 'Location', 'Choose a store from the list instead.'), 'error');
     }).then(function () {
       button.disabled = false;
+      button.removeAttribute('aria-busy');
       button.textContent = 'Find nearest store';
     });
   }
@@ -225,11 +227,14 @@
   function saveCard() {
     var button = $('save-card');
     button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Saving\u2026';
     setStatus('payment-status', '');
     // A demo token, never a real card number.
     var token = 'tok_demo_' + Math.random().toString(36).slice(2, 10);
     call('SecureStorage.setItem', { key: CARD_KEY, value: token }).then(function () {
       state.cardSaved = true;
+      state.cardTokenLeftover = false;
       return call('Storage.setItem', { key: CARD_FLAG_KEY, value: 'true' });
     }).then(function () {
       renderPayment();
@@ -237,12 +242,44 @@
       setStatus('payment-status', explain(err, 'Encrypted storage', 'You can still pay at the counter.'), 'error');
     }).then(function () {
       button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = 'Save demo card';
+    });
+  }
+
+  function removeCard() {
+    var button = $('remove-card');
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Removing\u2026';
+    setStatus('payment-status', '');
+    var tokenError = null;
+    // shortcut: SecureStorage.removeItem shares scope.storage.secure with reads/writes, so removal after Reset permissions prompts once.
+    Promise.all([
+      call('Storage.removeItem', { key: CARD_FLAG_KEY }).catch(function () {}),
+      call('SecureStorage.removeItem', { key: CARD_KEY }).catch(function (err) { tokenError = err || {}; })
+    ]).then(function () {
+      state.cardSaved = false;
+      state.cardTokenLeftover = !!tokenError;
+      renderPayment();
+      if (tokenError) {
+        var detail = tokenError.code === -32002
+          ? 'Encrypted storage was declined. Choose Reset permissions in the top bar menu, then tap Remove demo card again.'
+          : 'Encrypted storage could not be updated. Try Remove demo card again.';
+        setStatus('payment-status', 'Switched to pay at the counter; saved card copy could not be removed. ' + detail, 'error');
+      } else {
+        setStatus('payment-status', 'Demo card removed. You will pay at the counter.');
+      }
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = 'Remove demo card';
     });
   }
 
   function renderPayment() {
     $('payment-value').textContent = state.cardSaved ? 'Demo card, encrypted on this device' : 'Pay at the counter';
     $('save-card').hidden = state.cardSaved;
+    $('remove-card').hidden = !(state.cardSaved || state.cardTokenLeftover);
   }
 
   // ---- Checkout -----------------------------------------------------------
@@ -250,7 +287,8 @@
   function checkout() {
     var button = $('checkout');
     button.disabled = true;
-    button.textContent = 'Placing order...';
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Placing order\u2026';
     setStatus('status', '');
     var store = STORES.filter(function (s) { return s.id === state.storeId; })[0];
     // Read the token back only when paying with it, so launch never prompts for consent.
@@ -271,6 +309,8 @@
     }, function (err) {
       setStatus('status', explain(err, 'Encrypted storage', 'Try again, or pay at the counter.'), 'error');
       renderTicket();
+    }).then(function () {
+      button.removeAttribute('aria-busy');
     });
   }
 
@@ -291,6 +331,7 @@
     $('done-title').tabIndex = -1;
     $('locate').addEventListener('click', locate);
     $('save-card').addEventListener('click', saveCard);
+    $('remove-card').addEventListener('click', removeCard);
     $('checkout').addEventListener('click', checkout);
     $('new-order').addEventListener('click', newOrder);
     $('close-app').addEventListener('click', function () { call('Navigation.closeApp'); });
@@ -305,7 +346,8 @@
     bridge.on('onAppTerminate', saveCart);
     // Clear stale permission-denied lines when the host resets this app's cached decisions.
     bridge.on('onPermissionsReset', function () {
-      ['pickup-status', 'payment-status', 'status'].forEach(function (id) { setStatus(id, ''); });
+      ['pickup-status', 'status'].forEach(function (id) { setStatus(id, ''); });
+      setStatus('payment-status', state.cardTokenLeftover ? 'Permissions reset. Tap Remove demo card to delete the saved copy.' : '');
     });
     call('Navigation.setTitle', { title: 'Coffee Express' });
     Promise.all([

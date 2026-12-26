@@ -56,6 +56,7 @@ data class MiniAppManifest(
 
         internal fun isSafeRelativePath(path: String): Boolean =
             !path.contains('\\') && !path.contains('\u0000') &&
+                !path.contains('\n') && !path.contains('\r') &&
                 path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 
         private fun JSONArray?.toStringList(): List<String> =

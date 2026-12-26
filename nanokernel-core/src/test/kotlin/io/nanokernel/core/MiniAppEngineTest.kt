@@ -22,6 +22,8 @@ import io.nanokernel.core.lifecycle.MiniAppState
 import io.nanokernel.core.pack.PackageInstallError
 import io.nanokernel.security.model.NanoResult
 import io.nanokernel.security.permission.ConsentDecision
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -211,6 +213,31 @@ class MiniAppEngineTest {
 
         assertEquals(BridgeError.ConsentDenied("scope.location"), answer) // the broker ran and prompted
         assertEquals(1, consentPrompts)
+    }
+
+    @Test
+    fun `scoped action hidden while consent prompt is pending returns -32003 even on Allow`() = runTest {
+        val onTestThread = UnconfinedTestDispatcher(testScheduler)
+        val promptShown = CompletableDeferred<Unit>()
+        val decision = CompletableDeferred<ConsentDecision>()
+        engine = MiniAppEngine(
+            context,
+            { promptShown.complete(Unit); decision.await() },
+            { true },
+            { _, _ -> },
+            3,
+            BridgeDispatchers(onTestThread, onTestThread, onTestThread)
+        )
+        install("app.a", permissions = listOf("scope.location"))
+        val a = launch("app.a").apply { finishLoading() }
+
+        val pending = async { engine.permissionGate.check("Location.getCurrentPosition", BridgeContext("app.a", a.containerId)) }
+        promptShown.await()
+        a.hide()
+        decision.complete(ConsentDecision.ALLOW)
+
+        assertEquals(BridgeError.TargetUnavailable("app not visible"), pending.await())
+        assertEquals(MiniAppState.Background, a.currentState)
     }
 
     @Test

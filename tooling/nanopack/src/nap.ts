@@ -3,7 +3,7 @@ import archiver from 'archiver';
 import { spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { createWriteStream, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 // @noble/ed25519 needs a SHA-512 implementation for its sync API; node:crypto provides it.
 ed.etc.sha512Sync = (...m) => new Uint8Array(createHash('sha512').update(ed.etc.concatBytes(...m)).digest());
@@ -36,6 +36,12 @@ export interface Manifest {
 
 export const sha256Hex = (data: Uint8Array | string): string => createHash('sha256').update(data).digest('hex');
 
+// Mirrors MiniAppManifest.isSafeRelativePath: rejects traversal, backslashes, NUL and newlines (assetDigest framing).
+function isSafeRelativePath(path: string): boolean {
+  return !path.includes('\\') && !path.includes('\0') && !path.includes('\n') && !path.includes('\r') &&
+    path.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..');
+}
+
 /** Every file under [dir], keyed by its `/`-separated path relative to [dir]. */
 export function readTree(dir: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
@@ -43,7 +49,11 @@ export function readTree(dir: string): Map<string, Buffer> {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const full = join(current, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) files.set(relative(dir, full).split(sep).join('/'), readFileSync(full));
+      else if (entry.isFile()) {
+        const rel = relative(dir, full).split(sep).join('/');
+        if (!isSafeRelativePath(rel)) throw new Error(`Invalid asset path: ${JSON.stringify(rel)}`);
+        files.set(rel, readFileSync(full));
+      }
     }
   };
   walk(dir);
@@ -127,9 +137,10 @@ export function validateManifest(m: Manifest, assets: Map<string, unknown>): voi
   if (!Number.isInteger(m.versionCode)) fail('versionCode must be an integer');
   if (typeof m.name !== 'string' || m.name.length === 0) fail('name is required');
   const unknown = (m.permissions ?? []).find((s) => !SCOPES.has(s));
-  if (unknown) fail(`unknown permission scope ${unknown}`);
+  if (unknown !== undefined) fail(`unknown permission scope ${JSON.stringify(unknown)}`);
   const insecure = (m.network?.allowedDomains ?? []).find((d) => typeof d !== 'string' || !HOST.test(d.toLowerCase()));
-  if (insecure) fail(`allowedDomains must be bare host names, got ${insecure}`);
+  if (insecure !== undefined) fail(`allowedDomains must be bare host names, got ${JSON.stringify(insecure)}`);
+  if (typeof entry !== 'string' || !isSafeRelativePath(entry)) fail(`invalid entry ${JSON.stringify(entry)}`);
   if (!assets.has(entry)) fail(`entry ${entry} not found in ${DIST}/`);
 }
 
@@ -145,7 +156,12 @@ export function build(project: string): void {
     rmSync(dist, { recursive: true, force: true });
     cpSync(join(project, 'src'), dist, { recursive: true });
   }
-  const entryPath = join(dist, readManifest(project).entry ?? 'index.html');
+  const entry = readManifest(project).entry ?? 'index.html';
+  if (typeof entry !== 'string' || !isSafeRelativePath(entry)) {
+    throw new Error(`manifest.json: invalid entry ${JSON.stringify(entry)}`);
+  }
+  const entryPath = resolve(dist, entry);
+  if (!entryPath.startsWith(resolve(dist) + sep)) throw new Error(`manifest.json: entry escapes ${DIST}/`);
   if (!existsSync(entryPath)) throw new Error(`Entry ${entryPath} was not produced by the build`);
   writeFileSync(entryPath, injectBridgeTag(readFileSync(entryPath, 'utf8')));
 }
@@ -184,14 +200,17 @@ export async function pack(project: string, output: string, publicKey: Uint8Arra
   const done = new Promise<void>((resolve, reject) => {
     const out = createWriteStream(output);
     out.on('close', resolve);
+    out.on('error', (err) => {
+      archive.abort();
+      reject(err);
+    });
     archive.on('error', reject);
     archive.pipe(out);
   });
   archive.append(manifestBytes, { name: MANIFEST, date: ZIP_DATE });
   archive.append(signature, { name: SIGNATURE, date: ZIP_DATE });
   for (const path of [...assets.keys()].sort()) archive.append(assets.get(path)!, { name: `assets/${path}`, date: ZIP_DATE });
-  await archive.finalize();
-  await done;
+  await Promise.all([done, archive.finalize()]);
 }
 
 /** Vanilla HTML/CSS/JS scaffold. No inline scripts or CDN: the engine CSP allows only `script-src 'self'`. */

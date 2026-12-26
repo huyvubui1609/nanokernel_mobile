@@ -97,6 +97,7 @@ class HostController(
     fun launch(app: MiniAppManifest) {
         if (launchingAppId != null) return
         launchingAppId = app.appId
+        foreground?.takeIf { it.appId != app.appId }?.let { prompter.dismiss(it.appId) }
         scope.launch {
             when (val result = engine.launchMiniApp(app.appId)) {
                 is NanoResult.Success -> foreground = result.data
@@ -114,6 +115,7 @@ class HostController(
     fun hideForeground() {
         val container = foreground ?: return
         foreground = null
+        prompter.dismiss(container.appId)
         scope.launch {
             engine.hideMiniApp(container.appId)
             refreshRunning()
@@ -128,6 +130,7 @@ class HostController(
 
     /** Terminates a running Mini-App, whether it is in the foreground or kept warm in the pool. */
     fun close(appId: String) {
+        prompter.dismiss(appId)
         scope.launch {
             engine.terminateMiniApp(appId)
             refreshRunning()
@@ -149,6 +152,7 @@ class HostController(
 
     /** The Activity is going away for good; its lifecycle observer terminates the foreground container. */
     fun onHostDestroyed() {
+        foreground?.let { prompter.dismiss(it.appId) }
         foreground = null
     }
 

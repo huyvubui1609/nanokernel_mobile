@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@types/archiver": "^6.0.3",
-    "@types/node": "^18.19.0",
+    "@types/node": "^20.0.0",
     "typescript": "~5.9.3"
   },
   "overrides": {

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +62,11 @@ class ComposeConsentPrompter(val appName: (appId: String) -> String) : ConsentPr
     var pending by mutableStateOf<Prompt?>(null)
         private set
     private val oneAtATime = Mutex()
+
+    /** Dismisses the pending prompt for [appId], if any, with [ConsentDecision.DISMISS] (never cached). */
+    fun dismiss(appId: String) {
+        pending?.takeIf { it.request.appId == appId }?.decide(ConsentDecision.DISMISS)
+    }
 
     override suspend fun prompt(request: ConsentRequest): ConsentDecision = oneAtATime.withLock {
         withContext(Dispatchers.Main) {
@@ -119,24 +126,29 @@ fun ConsentBottomSheet(
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val capability = scopeLabel(scope)?.let { stringResource(it) } ?: scope
-            Text(
-                text = stringResource(R.string.consent_title, appName, capability),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (reason != null) {
+            Column(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val capability = scopeLabel(scope)?.let { stringResource(it) } ?: scope
                 Text(
-                    text = reason,
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = stringResource(R.string.consent_title, appName, capability),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (reason != null) {
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.consent_remembered, appName),
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text(
-                text = stringResource(R.string.consent_remembered, appName),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)

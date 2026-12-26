@@ -1,1 +1,19 @@
-body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; }
+/* Hallmark · shape: app screen · genre: utilitarian · theme: NanoKernel Hello · v1.0.1 */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1a1c1e;
+  --muted: #555b61;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11151b;
+    --fg: #e6e8ec;
+    --muted: #a7aeb7;
+  }
+}
+
+html, body { overflow-x: clip; }
+body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: var(--bg); color: var(--fg); }
+#device { color: var(--muted); }

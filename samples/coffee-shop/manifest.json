@@ -1,7 +1,7 @@
 {
   "appId": "com.nanokernel.coffeeshop",
-  "version": "1.0.5",
-  "versionCode": 105,
+  "version": "1.0.8",
+  "versionCode": 108,
   "name": "Coffee Express",
   "entry": "index.html",
   "permissions": [
@@ -11,5 +11,5 @@
   "network": {
     "allowedDomains": []
   },
-  "assetDigest": "30536ab159cc213eaf8122de6058c3dca7462626109c6bb4263bae489e2cbe3f"
+  "assetDigest": "d25f7b68304992e5c869674f85748177e10376abe8b59920865de0bfa769248a"
 }
